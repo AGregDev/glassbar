@@ -242,6 +242,10 @@ pub fn draw_bar(app: &mut App, i: usize) {
         if dragging {
             app.gfx.stroke(r.inset(4.5 * s), Color(1.0, 1.0, 1.0, 0.35), 12.0 * s, 1.0 * s);
         }
+        // A controller's focus ring.
+        if i == 0 && app.pad == Some(*spot) {
+            app.gfx.stroke(r.inset(2.0 * s), Color(1.0, 1.0, 1.0, 0.92), 14.0 * s, 2.0 * s);
+        }
         draw_spot(app, i, *spot, *r, s);
     }
     for x in seps {

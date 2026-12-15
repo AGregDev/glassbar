@@ -17,6 +17,7 @@ mod install;
 mod liquid;
 mod media;
 mod mixer;
+mod pad;
 mod panels;
 mod platform;
 mod search;
@@ -955,6 +956,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             qa_state(app, msg);
             Some(LRESULT(0))
         }
+        pad::WM_PAD => {
+            app.pad_button(w.0 as u32);
+            Some(LRESULT(0))
+        }
         WM_PUT_AWAY => {
             app.put_everything_away();
             Some(LRESULT(0))
@@ -1729,6 +1734,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         playing: None,
         controls: Default::default(),
         mixer: Default::default(),
+        pad: None,
         mixer_at: std::time::Instant::now(),
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
@@ -1768,6 +1774,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         let exe = std::env::current_exe().unwrap_or_default();
         let _ = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
         winkey_thread = winkey::start(main.0 as isize);
+        pad::start(main.0 as isize);
     }
     tray::start(tray_host.0 as isize, main.0 as isize, WM_TRAY, qa);
     // SAFETY: registers our main window for shell and Explorer notifications.
@@ -1826,6 +1833,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         threads.extend(app.gfx.stop_decoder());
         threads.extend(app.icons.stop());
         threads.extend(app.media.stop());
+        pad::stop();
         for t in threads {
             let _ = t.join();
         }

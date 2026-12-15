@@ -349,7 +349,31 @@ Main-Post $M.Click $Spot.Net $Press.Left 400
 Main-Post $M.Win 0 0 400
 $s = State
 Check 'C18 Start with the control center open closes it, without opening the search' ($null -eq $s.popup -and -not $s.launcher.open)
-Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
+# ---------------------------------------------------------------- controller (pad::WM_PAD)
+$Pad = @{ Msg = 0x8000 + 32; Guide = 1; A = 2; B = 4; Left = 8; Right = 16; Up = 32; Down = 64; Menu = 128 }
+Main-Post $Pad.Msg $Pad.Guide 0 300
+$s = State
+Check 'K1 the PS button puts a focus ring on the dock' ($null -ne $s.pad) "$($s.pad)"
+Shot $script:bar 'dock-controller'
+$first = $s.pad
+Main-Post $Pad.Msg $Pad.Right 0 200
+$s = State
+Check 'K2 the d-pad moves the ring' ($null -ne $s.pad -and $s.pad -ne $first) "$first -> $($s.pad)"
+for ($k = 0; $k -lt 8 -and $s.pad -ge 1000; $k++) { Main-Post $Pad.Msg $Pad.Right 0 150; $s = State }
+Mark; Main-Post $Pad.Msg $Pad.A 0 400
+$s = State
+Check 'K3 cross presses the app the ring is on and the ring goes' ((Logged 'click Item\(\d+\) Left') -and $null -eq $s.pad)
+Main-Post $Pad.Msg $Pad.Guide 0 300
+Main-Post $Pad.Msg $Pad.B 0 300
+$s = State
+Check 'K4 circle puts the dock away' ($null -eq $s.pad)
+Main-Post $Pad.Msg $Pad.Menu 0 400
+Main-Post $Pad.Msg $Pad.Down 0 200
+$s = State
+$sel = $s.launcher.sel
+Main-Post $Pad.Msg $Pad.B 0 300
+$s2 = State
+Check 'K5 options opens the launcher, the d-pad moves in it, circle closes it' ($sel -eq 1 -and -not $s2.launcher.open) "sel $sel"Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
 $s = State
 Check 'B2 the clock opens the calendar' ($s.popup.calendar -and $s.popup.calendar.title -eq 'December 2026') "$($s.popup.calendar.title)"
 Shot $script:popup 'calendar'

@@ -384,6 +384,8 @@ pub struct App {
     pub controls: crate::controls::Controls,
     /// The sound page's outputs and apps, read while it is open.
     pub mixer: crate::mixer::Mixer,
+    /// A controller is driving the dock: the spot its focus ring is on (`pad_button`).
+    pub pad: Option<Spot>,
     pub mixer_at: std::time::Instant,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
@@ -598,7 +600,7 @@ impl App {
         let auto = self.store.flag("autoHide") && !self.qa;
         let b = &self.bars[i];
         let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
-        let asked = self.launcher.open || panel || self.menu_on.is_some();
+        let asked = self.launcher.open || panel || self.menu_on.is_some() || (i == 0 && self.pad.is_some());
         asked || (!b.covered && (!auto || b.out))
     }
 
@@ -733,7 +735,7 @@ impl App {
             let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
             let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
-            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() {
+            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
                 any = true;
                 continue;
             }
@@ -1609,11 +1611,100 @@ impl App {
         }
     }
 
+    /// A controller button (`pad::…`). The PS or Guide button brings the first dock out with a
+    /// focus ring on its first button, or puts everything away; the d-pad moves the ring, ✕ / A
+    /// presses what it is on, ○ / B goes back. The launcher and the panels answer first.
+    pub fn pad_button(&mut self, b: u32) {
+        use crate::pad::*;
+        crate::log(&format!("pad {b}"));
+        if self.launcher.open {
+            match b {
+                UP => {
+                    self.launcher_key(0x26, false);
+                }
+                DOWN => {
+                    self.launcher_key(0x28, false);
+                }
+                A => {
+                    self.launcher_key(0x0D, false);
+                }
+                B => self.close_launcher(),
+                GUIDE => self.put_everything_away(),
+                _ => {}
+            }
+            return;
+        }
+        if self.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
+            match b {
+                B => {
+                    self.hide_popup();
+                    self.dirty_bars();
+                }
+                GUIDE => self.put_everything_away(),
+                _ => {}
+            }
+            return;
+        }
+        if b == GUIDE {
+            if self.pad.is_some() {
+                self.put_everything_away();
+                return;
+            }
+            // Over a game or anything else full screen the button belongs to it.
+            if self.bars.is_empty() || self.bars[0].covered {
+                return;
+            }
+            self.pad = self.pad_spots().first().copied();
+            self.bars[0].out = true;
+            self.place_bar(0);
+            self.dirty_bars();
+            return;
+        }
+        let Some(at) = self.pad else {
+            if b == MENU {
+                self.open_launcher(Some(0));
+            }
+            return;
+        };
+        match b {
+            LEFT | RIGHT => {
+                let spots = self.pad_spots();
+                let n = spots.iter().position(|s| *s == at).unwrap_or(0);
+                let n = if b == LEFT { n.saturating_sub(1) } else { (n + 1).min(spots.len().saturating_sub(1)) };
+                self.pad = spots.get(n).copied();
+                self.dirty_bars();
+            }
+            A => {
+                self.click(0, at, tray::Press::Left, false, false, false);
+                // An app opened or came forward: the dock's work is done. A panel or the launcher
+                // opened: the ring stays for when it closes.
+                let opened = self.launcher.open || self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+                if !opened {
+                    self.put_everything_away();
+                }
+            }
+            B => self.put_everything_away(),
+            MENU => self.open_launcher(Some(0)),
+            _ => {}
+        }
+    }
+
+    /// The first dock's buttons, left to right: where the focus ring can go.
+    fn pad_spots(&self) -> Vec<Spot> {
+        let Some(b) = self.bars.first() else { return Vec::new() };
+        let mut hits: Vec<(Spot, Rect)> = b.hits.clone();
+        hits.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        hits.dedup_by_key(|h| h.0);
+        hits.into_iter().map(|(s, _)| s).collect()
+    }
+
     /// Closes the pop-up, the menu and the launcher, and puts auto-hidden docks away.
     pub fn put_everything_away(&mut self) {
         crate::log("put everything away");
         self.menu.clear();
         self.menu_on = None;
+        self.pad = None;
+        self.dirty_bars();
         self.hide_popup();
         if self.launcher.open {
             self.close_launcher();
@@ -1884,6 +1975,7 @@ impl App {
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
+            "pad": self.pad.map(Spot::code),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })
     }
