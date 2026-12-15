@@ -37,7 +37,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{HBRUSH, ValidateRect};
+use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
@@ -952,6 +952,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_POWERBROADCAST => {
             app.status_tick();
+            // Back from sleep (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC): screens may have
+            // come back in another order or size, and the edge strips lost their place on top.
+            if matches!(w.0, 0x7 | 0x12) {
+                post(app.main.0 as isize, WM_SCREENS, 0);
+            }
             None
         }
         WM_CLOSE | WM_ENDSESSION => {
@@ -1339,14 +1344,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
         return LRESULT(0);
     }
     if msg == WM_PAINT {
-        // SAFETY: nothing to paint through GDI; the frame comes from Direct2D.
+        // Nothing to paint through GDI (frames come from Direct2D), but the paint must be taken:
+        // BeginPaint and EndPaint clear what asked for it. (ValidateRect alone left the hidden
+        // edge strip asking again and again, and each ask redrew everything: the stream of paints
+        // and draws starved the timers, the edge poll among them, so the dock stopped coming out.)
+        let mut ps = windows::Win32::Graphics::Gdi::PAINTSTRUCT::default();
+        // SAFETY: a paint cycle on our own window.
         unsafe {
-            let _ = ValidateRect(Some(hwnd), None);
+            windows::Win32::Graphics::Gdi::BeginPaint(hwnd, &mut ps);
+            let _ = windows::Win32::Graphics::Gdi::EndPaint(hwnd, &ps);
         }
+        // Only the windows that draw are drawn again (not the main window or the edge strips).
         with_app(|app| {
-            app.dirty_bars();
-            app.launcher.dirty = true;
-            app.popup.dirty = true;
+            match role(app, hwnd) {
+                Some(Role::Bar(i)) => app.bars[i].dirty = true,
+                Some(Role::Launcher) => app.launcher.dirty = true,
+                Some(Role::Popup) => app.popup.dirty = true,
+                _ => return,
+            }
             request_draw(app);
         });
         return LRESULT(0);

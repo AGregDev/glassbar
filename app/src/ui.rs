@@ -657,8 +657,23 @@ impl App {
             b.maps_for = None;
             b.pointer = None;
         }
-        if !visible && self.popup.bar == i && self.popup.kind.is_some() {
-            self.hide_popup();
+        if !visible {
+            // Down: the strip at the bottom edge brings it out again (it was hidden while up).
+            let auto = self.store.flag("autoHide") && !self.qa;
+            if let Some(e) = self.bars[i].edge
+                && auto
+                && !self.bars[i].covered
+            {
+                // SAFETY: shows our own window without activating it.
+                unsafe {
+                    let _ = ShowWindow(e, SW_SHOWNA);
+                }
+            }
+            // Its pop-up goes with it, unless the dock is about to slide up for that pop-up (a
+            // panel open while the docks were made again).
+            if self.popup.bar == i && self.popup.kind.is_some() && !self.bar_wanted(i) {
+                self.hide_popup();
+            }
         }
     }
 
