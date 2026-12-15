@@ -614,6 +614,9 @@ impl Gfx {
         if w <= 0 || h <= 0 {
             return;
         }
+        // (Without CAPTUREBLT: it hides and redraws the pointer for the copy, which shows as a
+        // flicker or a stall. Other programs' layered windows are missing from this first picture
+        // until the duplication's next frame.)
         use windows::Win32::Graphics::Gdi::*;
         // SAFETY: GDI objects created and released here; the bits are read while the section lives,
         // and the copy goes into our own texture with the section's row pitch.
@@ -626,7 +629,7 @@ impl Gfx {
                 && !bits.is_null()
             {
                 let old = SelectObject(mem, dib.into());
-                let ok = BitBlt(mem, 0, 0, w, h, Some(screen), b.band.left, b.band.top, SRCCOPY | CAPTUREBLT).is_ok();
+                let ok = BitBlt(mem, 0, 0, w, h, Some(screen), b.band.left, b.band.top, SRCCOPY).is_ok();
                 if ok {
                     self.d3d_context.UpdateSubresource(&b.tex, 0, None, bits, (w * 4) as u32, 0);
                     b.has_frame = true;

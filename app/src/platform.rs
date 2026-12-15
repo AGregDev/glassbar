@@ -50,10 +50,17 @@ pub fn focus(h: HWND) {
         keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
-        let _ = AttachThreadInput(me, fg_thread, true);
+        // The tap is normally enough. Only if Windows still refuses is our input joined to the
+        // front window's for the one call, and never while a mouse button is down (joined input
+        // shares the pointer's capture: the pointer could stay with the other program).
         let _ = SetForegroundWindow(h);
+        let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| GetAsyncKeyState(b.0 as i32) < 0);
+        let attach = GetForegroundWindow() != h && fg_thread != 0 && fg_thread != me && !buttons && std::env::var_os("GLASSBAR_BISECT_C").is_none();
+        if attach && AttachThreadInput(me, fg_thread, true).as_bool() {
+            let _ = SetForegroundWindow(h);
+            let _ = AttachThreadInput(me, fg_thread, false);
+        }
         let _ = BringWindowToTop(h);
-        let _ = AttachThreadInput(me, fg_thread, false);
         // A minimized window can be the foreground window and still not show: restore it
         // once more now that it may be activated.
         if IsIconic(h).as_bool() {

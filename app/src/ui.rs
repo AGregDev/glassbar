@@ -551,10 +551,19 @@ impl App {
         let now_fg = unsafe { GetForegroundWindow() }.0 as isize;
         let fg = if now_fg != 0 { now_fg } else { self.tracker.foreground };
         // Full screen as Windows sees it too (a game, a presentation), as the taskbar does.
-        let busy = !self.qa && crate::platform::full_screen_busy();
+        // (Not for Sofa, which Windows may also count as full screen: see covers_screen.)
+        let sofa = fg != 0 && crate::tasks::class_of(HWND(fg as *mut _)) == "SofaNative";
+        let busy = !self.qa && !sofa && crate::platform::full_screen_busy();
         let full = fg != 0 && !self.qa && (covers_screen(HWND(fg as *mut _)) || busy);
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
         for i in 0..self.bars.len() {
+            // A program that came forward may have put its topmost window over the edge strip.
+            if let Some(e) = self.bars[i].edge {
+                // SAFETY: restacks our own window without moving or activating it.
+                unsafe {
+                    let _ = SetWindowPos(e, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
+            }
             let covered = on == Some(self.bars[i].screen.handle);
             if covered != self.bars[i].covered {
                 self.bars[i].covered = covered;
@@ -646,12 +655,17 @@ impl App {
             let b = &mut self.bars[i];
             let dt = ((t - b.slid_at) as f32).clamp(0.0, 40.0);
             b.slid_at = t;
-            if (b.shown - target).abs() < 0.001 {
+            if b.shown == target {
                 continue;
             }
             let step = dt / 150.0;
             b.shown = if target > b.shown { (b.shown + step).min(target) } else { (b.shown - step).max(target) };
-            moving |= (b.shown - target).abs() > 0.001;
+            // Ends exactly at its end: a dock left a hair above hidden stays a shown window just
+            // off the screen, over the strip at the bottom edge, and the pointer can't bring it out.
+            if (b.shown - target).abs() <= 0.001 {
+                b.shown = target;
+            }
+            moving |= b.shown != target;
             self.move_bar(i);
         }
         moving
@@ -1429,7 +1443,8 @@ impl App {
     }
 
     pub fn status_tick(&mut self) {
-        let s = if self.qa { Status::qa() } else { Status::read() };
+        // QA: the made-up status keeps the volume and mute the run set (C5, C7).
+        let s = if self.qa { Status { volume: self.status.volume, ..Status::qa() } } else { Status::read() };
         if s != self.status {
             self.status = s;
             self.dirty_bars();
@@ -1727,7 +1742,8 @@ fn app_row(entries: &[Entry], i: usize) -> Found {
 /// Whether a window covers its whole screen (a full-screen game or video).
 fn covers_screen(h: HWND) -> bool {
     let class = crate::tasks::class_of(h);
-    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") || class.starts_with("Glassbar") {
+    // Sofa fills the screen but is a home screen, not a game: the dock comes out over it.
+    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") || class.starts_with("Glassbar") {
         return false;
     }
     // A maximized window with a title bar is not full screen, though it reaches past the

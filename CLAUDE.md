@@ -28,6 +28,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
+Debug switches (environment variables, for finding a fault by turning one part off):
+`GLASSBAR_BISECT_A` turns the live glass off; `GLASSBAR_BISECT_C` never attaches input threads in
+`platform::focus`.
+
 ## Layout
 
 | Path | What it does |

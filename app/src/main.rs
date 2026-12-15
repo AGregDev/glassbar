@@ -91,6 +91,7 @@ const T_ANIM: usize = 8;
 const T_PANEL: usize = 9;
 const T_SLIDE: usize = 10;
 const T_BEHIND: usize = 11;
+const T_EDGE: usize = 12;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -106,6 +107,8 @@ thread_local! {
     static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static FIRST_FRAME: Cell<bool> = const { Cell::new(false) };
+    /// Since when the pointer has rested at the bottom edge under a hidden dock (ms; < 0: not).
+    static EDGE_SINCE: Cell<f64> = const { Cell::new(-1.0) };
 }
 
 pub fn qa() -> bool {
@@ -282,6 +285,9 @@ fn draw_all(app: &mut App) {
 /// Whether the docks show what is really behind them (desktop duplication). QA runs use the
 /// wallpaper, so screenshots of the dock stay the same from run to run, unless `--live-glass`.
 fn live_glass(qa: bool) -> bool {
+    if std::env::var_os("GLASSBAR_BISECT_A").is_some() {
+        return false;
+    }
     !qa || std::env::args().any(|a| a == "--live-glass")
 }
 
@@ -597,6 +603,41 @@ fn make_bars(app: &mut App) {
         }
     }
     app.check_covered();
+    if auto {
+        set_timer(app.main, T_EDGE, 50);
+    } else {
+        kill_timer(app.main, T_EDGE);
+    }
+}
+
+/// Auto-hide: the pointer resting at the bottom edge under a hidden dock for 150 ms brings it out.
+/// The strip along the edge does it at once, but another program's topmost window can end up above
+/// the strip (Sofa and games re-assert topmost when they come forward): looking at the pointer
+/// itself works whatever is stacked there. Twenty quick looks a second, no drawing.
+fn edge_poll(app: &mut App) {
+    let mut p = POINT::default();
+    // SAFETY: reads the pointer position into a local.
+    if unsafe { GetCursorPos(&mut p) }.is_err() {
+        return;
+    }
+    let under = app.bars.iter().position(|b| {
+        let a = b.screen.area;
+        let (x0, x1) = if b.w > 0 { (b.x, b.x + b.w) } else { (a.left + (a.right - a.left) / 3, a.right - (a.right - a.left) / 3) };
+        !b.out && b.shown <= 0.0 && p.y >= a.bottom - 1 && p.y < a.bottom && p.x >= x0 && p.x < x1
+    });
+    let Some(i) = under else {
+        EDGE_SINCE.set(-1.0);
+        return;
+    };
+    let t = now();
+    if EDGE_SINCE.get() < 0.0 {
+        EDGE_SINCE.set(t);
+    } else if t - EDGE_SINCE.get() >= 150.0 {
+        EDGE_SINCE.set(-1.0);
+        app.check_covered();
+        app.bring_out(i);
+        set_timer(app.main, T_AUTOHIDE, 250);
+    }
 }
 
 /// Registers a dock as an app bar keeping `rc` (the bottom strip) free of maximized windows,
@@ -797,6 +838,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         kill_timer(app.main, T_SLIDE);
                     }
                 }
+                T_EDGE => edge_poll(app),
                 T_BEHIND => {
                     if !poll_behind(app) {
                         kill_timer(app.main, T_BEHIND);
