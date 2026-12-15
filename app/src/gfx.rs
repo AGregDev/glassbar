@@ -606,6 +606,40 @@ impl Gfx {
         true
     }
 
+    /// A picture of the band right away, from the screen through GDI (which leaves out windows
+    /// kept from captures, as the duplication does): the duplication delivers a picture only once
+    /// something on the screen changes, so on a still desktop the glass would wait for nothing.
+    pub fn behind_seed(&self, b: &mut Behind) {
+        let (w, h) = (b.band.right - b.band.left, b.band.bottom - b.band.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        use windows::Win32::Graphics::Gdi::*;
+        // SAFETY: GDI objects created and released here; the bits are read while the section lives,
+        // and the copy goes into our own texture with the section's row pitch.
+        unsafe {
+            let screen = GetDC(None);
+            let mem = CreateCompatibleDC(Some(screen));
+            let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+            let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            if let Ok(dib) = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0)
+                && !bits.is_null()
+            {
+                let old = SelectObject(mem, dib.into());
+                let ok = BitBlt(mem, 0, 0, w, h, Some(screen), b.band.left, b.band.top, SRCCOPY | CAPTUREBLT).is_ok();
+                if ok {
+                    self.d3d_context.UpdateSubresource(&b.tex, 0, None, bits, (w * 4) as u32, 0);
+                    b.has_frame = true;
+                    b.fresh = true;
+                }
+                SelectObject(mem, old);
+                let _ = DeleteObject(dib.into());
+            }
+            let _ = DeleteDC(mem);
+            ReleaseDC(None, screen);
+        }
+    }
+
     /// Takes the screen's newest frame, if any, and copies the band out of it when something in
     /// the band changed. Ok(true) when the copy changed; Err when the duplication was lost (a
     /// display change, the secure desktop): open it again.

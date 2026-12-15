@@ -32,8 +32,12 @@ pub fn focus(h: HWND) {
         }
         let fg_thread = GetWindowThreadProcessId(fg, None);
         let me = GetCurrentThreadId();
-        // Tapping Alt lets a background process take the foreground.
+        // Tapping Alt lets a background process take the foreground. An unassigned key (0xE8)
+        // pressed while Alt is down keeps the window in front from opening its menu bar on the
+        // release (a lone Alt would, and its next key would then ring the alert sound).
         keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
+        keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
+        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
         keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
         let _ = AttachThreadInput(me, fg_thread, true);
         let _ = SetForegroundWindow(h);

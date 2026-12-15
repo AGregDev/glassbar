@@ -329,10 +329,13 @@ fn open_behind(app: &mut App, i: usize) {
     let b = &mut app.bars[i];
     if let Some(x) = b.behind.as_mut()
         && x.band != band
-        && !app.gfx.behind_reband(x, band)
     {
-        b.behind = None;
-        b.behind_tried = -1e9;
+        if app.gfx.behind_reband(x, band) {
+            app.gfx.behind_seed(x);
+        } else {
+            b.behind = None;
+            b.behind_tried = -1e9;
+        }
     }
     if b.behind.is_some() || now() - b.behind_tried < 3000.0 {
         return;
@@ -345,6 +348,9 @@ fn open_behind(app: &mut App, i: usize) {
         let b = &mut app.bars[i];
         if let Some(x) = b.behind.as_mut() {
             let _ = app.gfx.behind_poll(x);
+            if !x.has_frame {
+                app.gfx.behind_seed(x);
+            }
         }
     } else {
         log("live glass unavailable: using the wallpaper");
@@ -1595,7 +1601,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         gfx,
         main,
         bars: Vec::new(),
-        launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0 },
+        launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0, toggled_at: -1e9 },
         popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
         tracker,
         entries,

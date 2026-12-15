@@ -263,6 +263,8 @@ pub struct Launcher {
     /// launcher closes with the keyboard still in it (Esc, Win again), instead of whichever
     /// window Windows picks next.
     pub before: isize,
+    /// When the Windows key last opened or closed it (ms).
+    pub toggled_at: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1437,6 +1439,13 @@ impl App {
     // ---------- Launcher ----------
 
     pub fn toggle_launcher(&mut self, bar: Option<usize>) {
+        // Presses quicker than anyone means them (the key held down, or mashed) are dropped:
+        // each one would move the keyboard and make the glass again for a frame.
+        let t = now();
+        if t - self.launcher.toggled_at < 150.0 {
+            return;
+        }
+        self.launcher.toggled_at = t;
         if self.launcher.open {
             self.close_launcher();
         } else {
@@ -1704,6 +1713,12 @@ fn app_row(entries: &[Entry], i: usize) -> Found {
 fn covers_screen(h: HWND) -> bool {
     let class = crate::tasks::class_of(h);
     if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") || class.starts_with("Glassbar") {
+        return false;
+    }
+    // A maximized window is not full screen, though it reaches past the screen's edges (by its
+    // borders) when nothing reserves the bottom (auto-hide): the dock still comes out over it.
+    // SAFETY: reads a window's state.
+    if unsafe { IsZoomed(h) }.as_bool() {
         return false;
     }
     let mut r = RECT::default();
