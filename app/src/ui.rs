@@ -172,6 +172,10 @@ pub enum PopupSpot {
     Slider(u8),
     /// The calendar's previous (-1) or next (1) month.
     Month(i32),
+    /// The sound page: an output to play the sound on.
+    Output(usize),
+    /// The sound page: an app's mute button.
+    AppMute(usize),
 }
 
 /// The control center's and calendar's buttons.
@@ -189,12 +193,19 @@ pub mod tile {
     pub const NOTIFICATIONS: u8 = 10;
     pub const TODAY: u8 = 11;
     pub const BLUETOOTH_SETTINGS: u8 = 12;
+    /// The arrow next to the volume: the sound page (outputs and each app's volume).
     pub const SOUND_SETTINGS: u8 = 13;
+    /// The sound page's back arrow.
+    pub const BACK: u8 = 14;
+    /// The sound page's link to Settings' sound page.
+    pub const MORE_SOUND: u8 = 15;
 }
 
 pub mod slider {
     pub const VOLUME: u8 = 0;
     pub const BRIGHTNESS: u8 = 1;
+    /// The sound page's app sliders: `APP + n` for the n-th app.
+    pub const APP: u8 = 16;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,12 +217,14 @@ pub enum PopupKind {
     Control,
     /// The month (`month` months from this one), today's date and time.
     Calendar { month: i32 },
+    /// The control center's second page: the outputs and each app's volume.
+    Sound,
 }
 
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. })
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound)
     }
 }
 
@@ -366,6 +379,9 @@ pub struct App {
     pub media: crate::media::Media,
     pub playing: Option<crate::media::NowPlaying>,
     pub controls: crate::controls::Controls,
+    /// The sound page's outputs and apps, read while it is open.
+    pub mixer: crate::mixer::Mixer,
+    pub mixer_at: std::time::Instant,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
@@ -761,7 +777,7 @@ impl App {
                 }
             }
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => {
-                if press != Press::Right && was != Some(PopupKind::Control) {
+                if press != Press::Right && !matches!(was, Some(PopupKind::Control | PopupKind::Sound)) {
                     self.open_panel(bar, PopupKind::Control, spot);
                 }
             }
@@ -1188,7 +1204,7 @@ impl App {
     /// The control center grows or shrinks (brightness found, a track started), keeping its
     /// bottom edge where it is.
     fn fit_panel(&mut self) {
-        let Some(kind) = self.popup.kind.clone().filter(|k| *k == PopupKind::Control) else { return };
+        let Some(kind) = self.popup.kind.clone().filter(|k| matches!(k, PopupKind::Control | PopupKind::Sound)) else { return };
         let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         if (w, h) == (self.popup.w, self.popup.h) {
@@ -1212,6 +1228,18 @@ impl App {
                     self.status.volume = Some(now);
                 }
                 self.dirty_bars();
+            }
+            n if n >= slider::APP => {
+                let Some(a) = self.mixer.apps.get_mut((n - slider::APP) as usize) else { return };
+                if self.qa {
+                    crate::log(&format!("action app-volume {} {v}", a.name));
+                } else {
+                    crate::mixer::set_app_volume(&a.key, v);
+                }
+                a.volume = v;
+                if v > 0 {
+                    a.muted = false;
+                }
             }
             _ => {
                 crate::controls::set_brightness(v, self.main.0 as isize);
@@ -1244,7 +1272,9 @@ impl App {
                 self.hide_popup();
                 status::open("ms-settings:bluetooth");
             }
-            tile::SOUND_SETTINGS => {
+            tile::SOUND_SETTINGS => self.sound_page(true),
+            tile::BACK => self.sound_page(false),
+            tile::MORE_SOUND => {
                 self.hide_popup();
                 status::open("ms-settings:sound");
             }
@@ -1284,6 +1314,55 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Turns the control center to its sound page (`true`) or back. The panel keeps its bottom
+    /// edge where it is.
+    fn sound_page(&mut self, open: bool) {
+        if open {
+            self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
+            self.mixer_at = std::time::Instant::now();
+            self.want_mixer_icons();
+        }
+        crate::log(&format!("panel {}", if open { "Sound" } else { "Control" }));
+        self.popup.kind = Some(if open { PopupKind::Sound } else { PopupKind::Control });
+        self.popup.hover = None;
+        self.fit_panel();
+        self.popup.dirty = true;
+    }
+
+    /// While the sound page is open: outputs and apps that came, went or changed elsewhere
+    /// (read every half second, drawn only when something changed).
+    pub fn sound_tick(&mut self) {
+        if self.qa || self.popup.kind != Some(PopupKind::Sound) || self.popup.slide.is_some() || self.mixer_at.elapsed() < std::time::Duration::from_millis(500) {
+            return;
+        }
+        self.mixer_at = std::time::Instant::now();
+        let now = crate::mixer::Mixer::read();
+        if now != self.mixer {
+            self.mixer = now;
+            self.want_mixer_icons();
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The icons of the programs on the sound page, through the `icons` thread.
+    fn want_mixer_icons(&mut self) {
+        let exes: Vec<String> = self.mixer.apps.iter().filter_map(|a| a.exe.clone()).collect();
+        for exe in exes {
+            let key = format!("sound:{exe}");
+            if self.icon_files.contains_key(&key) {
+                continue;
+            }
+            let saved = apps::icon_file(&self.cache, &key);
+            if saved.exists() {
+                self.icon_files.insert(key, IconState::Ready(saved));
+                continue;
+            }
+            self.icon_files.insert(key.clone(), IconState::Pending);
+            self.icons.ask(&key, vec![IconSource::Exe(exe.clone()), IconSource::Shell(exe)]);
         }
     }
 
@@ -1405,6 +1484,30 @@ impl App {
             (Some(_), PopupSpot::Tile(t)) => self.panel_tile(t),
             (Some(PopupKind::Calendar { month }), PopupSpot::Month(d)) => {
                 self.popup.kind = Some(PopupKind::Calendar { month: month + d });
+            }
+            (Some(PopupKind::Sound), PopupSpot::Output(n)) => {
+                if let Some(o) = self.mixer.outputs.get(n).cloned()
+                    && self.mixer.default.as_deref() != Some(&o.id)
+                {
+                    crate::log(&format!("action output {}", o.name));
+                    if self.qa {
+                        self.mixer.default = Some(o.id);
+                    } else {
+                        crate::mixer::set_output(&o.id);
+                        self.mixer_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                        self.sound_tick();
+                        self.status_tick();
+                    }
+                }
+            }
+            (Some(PopupKind::Sound), PopupSpot::AppMute(n)) => {
+                if let Some(a) = self.mixer.apps.get_mut(n) {
+                    a.muted = !a.muted;
+                    crate::log(&format!("action app-mute {} {}", a.name, if a.muted { "on" } else { "off" }));
+                    if !self.qa {
+                        crate::mixer::set_app_mute(&a.key, a.muted);
+                    }
+                }
             }
             _ => {}
         }
@@ -1716,6 +1819,11 @@ impl App {
                 "tiles": self.popup.hits.iter().filter_map(|(s, _)| match s { PopupSpot::Tile(t) => Some(*t), _ => None }).collect::<Vec<_>>(),
             } }),
             Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
+            Some(PopupKind::Sound) => json!({ "sound": {
+                "outputs": self.mixer.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
+                "default": self.mixer.outputs.iter().find(|o| self.mixer.default.as_deref() == Some(&o.id)).map(|o| o.name.clone()),
+                "apps": self.mixer.apps.iter().map(|a| json!({ "name": a.name, "volume": a.volume, "muted": a.muted })).collect::<Vec<_>>(),
+            } }),
         };
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();

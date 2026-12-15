@@ -16,6 +16,7 @@ mod controls;
 mod install;
 mod liquid;
 mod media;
+mod mixer;
 mod panels;
 mod platform;
 mod search;
@@ -786,6 +787,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     }
                 }
                 T_PANEL => {
+                    app.sound_tick();
                     if !app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
                         kill_timer(app.main, T_PANEL);
                         PANEL_DOWN.set(true);
@@ -1018,6 +1020,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     return Some(LRESULT(0));
                 }
                 5 => ui::PopupSpot::Month(w.0 as i32 - 1),
+                6 => ui::PopupSpot::Output(w.0),
+                7 => ui::PopupSpot::AppMute(w.0),
                 _ => ui::PopupSpot::Window(w.0),
             };
             app.popup_click(spot, tray::Press::Left);
@@ -1681,6 +1685,8 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         media: media::Media::start(cache_for_media, main.0 as isize, !qa),
         playing: None,
         controls: Default::default(),
+        mixer: Default::default(),
+        mixer_at: std::time::Instant::now(),
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
     };

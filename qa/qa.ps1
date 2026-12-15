@@ -93,8 +93,8 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
-$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5 }
+$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29 }
 
@@ -325,6 +325,23 @@ Check 'C7 mute' ((Logged 'action mute') -and $s.popup.control.muted -eq $true)
 Mark; Main-Post $M.Popup $Tile.Play $PopupAs.Tile 300
 $s = State
 Check 'C8 play and pause what is playing' ((Logged 'action media toggle') -and $s.playing.playing -eq $false)
+Mark; Main-Post $M.Popup $Tile.Sound $PopupAs.Tile 400
+$s = State
+$snd = $s.popup.sound
+Check 'C13 the arrow by the volume opens the sound page' ($snd -and @($snd.outputs).Count -eq 3 -and $snd.default -eq 'Speakers' -and @($snd.apps).Count -eq 3 -and $snd.apps[0].name -eq 'System sounds') "outputs $(@($snd.outputs) -join ','); apps $(@($snd.apps | ForEach-Object { $_.name }) -join ',')"
+Shot $script:popup 'sound'
+Mark; Main-Post $M.Popup 1 $PopupAs.Output 300
+$s = State
+Check 'C14 picking an output makes it the default' ((Logged 'action output Headphones') -and $s.popup.sound.default -eq 'Headphones') "$($s.popup.sound.default)"
+Mark; Main-Post $M.Popup (17 * 1000 + 30) $PopupAs.Slider 300
+$s = State
+Check 'C15 an app''s slider sets its volume' ((Logged 'action app-volume Music 30') -and $s.popup.sound.apps[1].volume -eq 30)
+Mark; Main-Post $M.Popup 1 $PopupAs.AppMute 300
+$s = State
+Check 'C16 an app''s mute button' ((Logged 'action app-mute Music on') -and $s.popup.sound.apps[1].muted -eq $true)
+Mark; Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
+$s = State
+Check 'C17 back returns to the control center' ($null -ne $s.popup.control)
 Mark; Main-Post $M.Click $Spot.Net $Press.Left 400
 $s = State
 Check 'C9 a second click closes the control center' ($null -eq $s.popup)

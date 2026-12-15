@@ -1,8 +1,9 @@
 //! The two panels that replace Windows' flyouts (which look broken with the taskbar hidden):
 //! the control center (Wi-Fi, Bluetooth, sound, brightness, what is playing, capture, Settings,
-//! power) and the calendar (the time, the date, the month).
+//! power), its sound page (the outputs and each app's volume) and the calendar (the time, the
+//! date, the month).
 
-use crate::draw::{Align, Color, Rect};
+use crate::draw::{Align, Color, Fit, Rect};
 use crate::status::Net;
 use crate::ui::{App, PopupSpot, slider, tile};
 use crate::view::{DIM, FAINT, HOVER, LINE, TEXT, centered, draw_filled, draw_icon};
@@ -147,6 +148,106 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         draw_icon(app, name, centered(b, 18.0 * s), TEXT, s);
         hits.push((PopupSpot::Tile(t), b));
     }
+}
+
+// ---------- The sound page ----------
+
+const HEAD_H: f32 = 44.0;
+const LABEL_H: f32 = 28.0;
+const OUT_H: f32 = 40.0;
+const APP_H: f32 = 56.0;
+const LINK_H: f32 = 48.0;
+/// Apps listed at most; more are left to Settings' volume mixer.
+pub const MAX_APPS: usize = 8;
+
+pub fn sound_size(app: &App, s: f32) -> (f32, f32) {
+    let outs = app.mixer.outputs.len().max(1) as f32;
+    let apps = app.mixer.apps.len().clamp(1, MAX_APPS) as f32;
+    let h = 8.0 + HEAD_H + LABEL_H + outs * OUT_H + 8.0 + LABEL_H + apps * APP_H + 8.0 + LINK_H;
+    (CONTROL_W * s, h * s)
+}
+
+pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
+    let hover = app.popup.hover;
+    let p = PAD * s;
+    let mut y = 8.0 * s;
+    // Back to the control center, and the page's name.
+    let back = Rect::new(p - 8.0 * s, y + 4.0 * s, 36.0 * s, 36.0 * s);
+    if hover == Some(PopupSpot::Tile(tile::BACK)) {
+        app.gfx.fill(back, HOVER, 10.0 * s);
+    }
+    draw_icon(app, "chevronLeft", centered(back, 18.0 * s), TEXT, s);
+    hits.push((PopupSpot::Tile(tile::BACK), back));
+    app.gfx.text("Sound", back.right() + 6.0 * s, y + 12.0 * s, w - back.right() - p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+    y += HEAD_H * s;
+    // The outputs: the one in use has a check.
+    app.gfx.text("Output", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, DIM, Align::Left, 1, 0.0);
+    y += LABEL_H * s;
+    let outputs = app.mixer.outputs.clone();
+    if outputs.is_empty() {
+        app.gfx.text("No sound outputs", p, y + 12.0 * s, w - 2.0 * p, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
+        y += OUT_H * s;
+    }
+    for (n, o) in outputs.iter().enumerate() {
+        let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
+        let current = app.mixer.default.as_deref() == Some(&o.id);
+        if current {
+            app.gfx.fill(r, Color(1.0, 1.0, 1.0, 0.08), 10.0 * s);
+        }
+        if hover == Some(PopupSpot::Output(n)) {
+            app.gfx.fill(r, HOVER, 10.0 * s);
+        }
+        draw_icon(app, o.kind.icon(), Rect::new(p, y + 10.0 * s, 20.0 * s, 20.0 * s), if current { TEXT } else { DIM }, s);
+        app.gfx.text(&o.name, p + 32.0 * s, y + 11.0 * s, w - 2.0 * p - 60.0 * s, 13.0 * s, if current { 500 } else { 400 }, TEXT, Align::Left, 1, 0.0);
+        if current {
+            draw_icon(app, "check", Rect::new(w - p - 18.0 * s, y + 11.0 * s, 18.0 * s, 18.0 * s), TEXT, s);
+        }
+        hits.push((PopupSpot::Output(n), r));
+        y += OUT_H * s;
+    }
+    // Each app's volume.
+    y += 8.0 * s;
+    app.gfx.fill(Rect::new(0.0, y, w, 1.0), LINE, 0.0);
+    app.gfx.text("Apps", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, DIM, Align::Left, 1, 0.0);
+    y += LABEL_H * s;
+    let apps = app.mixer.apps.clone();
+    if apps.is_empty() {
+        app.gfx.text("No app is playing sound", p, y + 20.0 * s, w - 2.0 * p, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
+        y += APP_H * s;
+    }
+    for (n, a) in apps.iter().take(MAX_APPS).enumerate() {
+        let icon = Rect::new(p, y + (APP_H * s - 24.0 * s) / 2.0, 24.0 * s, 24.0 * s);
+        let file = a.exe.as_ref().and_then(|e| app.icon_of(&format!("sound:{e}")).cloned());
+        match file {
+            Some(f) => {
+                app.gfx.image(&f, icon, Fit::Contain, 0.0, 1.0);
+            }
+            None => draw_icon(app, if a.key == crate::mixer::SYSTEM { "bell" } else { "app" }, centered(icon, 20.0 * s), DIM, s),
+        }
+        let tx = icon.right() + 12.0 * s;
+        let mute = Rect::new(w - p - 30.0 * s, y + (APP_H * s - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s);
+        app.gfx.text(&a.name, tx, y + 8.0 * s, mute.x - tx - 4.0 * s, 12.0 * s, 400, if a.muted { DIM } else { TEXT }, Align::Left, 1, 0.0);
+        let track = Rect::new(tx - 9.0 * s, y + 22.0 * s, mute.x - tx + 9.0 * s, 28.0 * s);
+        let which = slider::APP + n as u8;
+        draw_slider(app, track, if a.muted { 0.0 } else { a.volume as f32 / 100.0 }, app.popup.slide == Some(which), s);
+        hits.push((PopupSpot::Slider(which), track));
+        if hover == Some(PopupSpot::AppMute(n)) {
+            app.gfx.fill(mute, HOVER, 10.0 * s);
+        }
+        draw_icon(app, if a.muted || a.volume == 0 { "volumeX" } else { "sound" }, centered(mute, 18.0 * s), if a.muted { DIM } else { TEXT }, s);
+        hits.push((PopupSpot::AppMute(n), mute));
+        y += APP_H * s;
+    }
+    // Everything else is in Settings.
+    y += 8.0 * s;
+    app.gfx.fill(Rect::new(0.0, y, w, 1.0), LINE, 0.0);
+    let link = Rect::new(p - 8.0 * s, y + 8.0 * s, w - 2.0 * p + 16.0 * s, 32.0 * s);
+    if hover == Some(PopupSpot::Tile(tile::MORE_SOUND)) {
+        app.gfx.fill(link, HOVER, 8.0 * s);
+    }
+    app.gfx.text("More sound settings", p, link.y + 8.0 * s, link.w - 40.0 * s, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
+    draw_icon(app, "chevronRight", Rect::new(w - p - 16.0 * s, link.y + 8.0 * s, 16.0 * s, 16.0 * s), DIM, s);
+    hits.push((PopupSpot::Tile(tile::MORE_SOUND), link));
 }
 
 /// A slider: a thin track, filled up to `v` (0 to 1), and a round knob.
