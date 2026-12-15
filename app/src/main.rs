@@ -1282,6 +1282,16 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> 
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_GETMINMAXINFO {
+        // Our windows take the sizes they are given: without this Windows keeps each at least its
+        // minimum tracking size (160 x 28), which made the 2-pixel strip at the bottom edge 28
+        // tall and moved it off the edge (the dock stopped coming out). Answered here, not
+        // through the app: it arrives inside SetWindowPos, while the app is busy.
+        // SAFETY: for WM_GETMINMAXINFO, lparam points to a MINMAXINFO.
+        let mm = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
+        mm.ptMinTrackSize = POINT { x: 1, y: 1 };
+        return LRESULT(0);
+    }
     if msg == WM_PAINT {
         // SAFETY: nothing to paint through GDI; the frame comes from Direct2D.
         unsafe {
