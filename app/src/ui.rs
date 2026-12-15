@@ -161,6 +161,9 @@ pub struct Item {
     pub icon_key: String,
 }
 
+/// A menu is open and waiting for a pick (its own message loop is running).
+pub static IN_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupSpot {
     Window(usize),
@@ -987,13 +990,17 @@ impl App {
         self.open_menu(owner, x, y, m, on);
     }
 
+    /// Shows a menu and runs what was picked. While it waits (`IN_MENU`) the Windows key ends it
+    /// and puts everything away (main's held messages).
     pub fn open_menu(&mut self, owner: HWND, x: i32, y: i32, m: Vec<MenuLine>, on: MenuOn) {
         self.menu = m;
         self.menu_on = Some(on);
         if self.qa {
             return;
         }
+        IN_MENU.store(true, std::sync::atomic::Ordering::Relaxed);
         let picked = track_menu(owner, x, y, &self.menu);
+        IN_MENU.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.store.flag("autoHide") {
             crate::autohide_soon(self.main);
         }
@@ -1588,10 +1595,34 @@ impl App {
             return;
         }
         self.launcher.toggled_at = t;
+        // A panel or menu of the dock is open: Start puts all of it away, as Windows' Start
+        // closes its flyouts, instead of opening the search over them.
+        let panel = self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+        if !self.launcher.open && (panel || self.menu_on.is_some()) {
+            self.put_everything_away();
+            return;
+        }
         if self.launcher.open {
             self.close_launcher();
         } else {
             self.open_launcher(bar);
+        }
+    }
+
+    /// Closes the pop-up, the menu and the launcher, and puts auto-hidden docks away.
+    pub fn put_everything_away(&mut self) {
+        crate::log("put everything away");
+        self.menu.clear();
+        self.menu_on = None;
+        self.hide_popup();
+        if self.launcher.open {
+            self.close_launcher();
+        }
+        for i in 0..self.bars.len() {
+            if self.bars[i].out {
+                self.bars[i].out = false;
+                self.place_bar(i);
+            }
         }
     }
 

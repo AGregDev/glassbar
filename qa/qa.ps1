@@ -345,6 +345,10 @@ Check 'C17 back returns to the control center' ($null -ne $s.popup.control)
 Mark; Main-Post $M.Click $Spot.Net $Press.Left 400
 $s = State
 Check 'C9 a second click closes the control center' ($null -eq $s.popup)
+Main-Post $M.Click $Spot.Net $Press.Left 400
+Main-Post $M.Win 0 0 400
+$s = State
+Check 'C18 Start with the control center open closes it, without opening the search' ($null -eq $s.popup -and -not $s.launcher.open)
 Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
 $s = State
 Check 'B2 the clock opens the calendar' ($s.popup.calendar -and $s.popup.calendar.title -eq 'December 2026') "$($s.popup.calendar.title)"

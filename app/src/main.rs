@@ -60,6 +60,8 @@ const WM_SCANNED: u32 = 0x8000 + 25;
 const WM_TASKBAR_SHOWN: u32 = 0x8000 + 26;
 const WM_APPBAR: u32 = 0x8000 + 27;
 const WM_SECOND: u32 = 0x8000 + 28;
+/// Start pressed while a menu was open: the menu, pop-up and dock go away.
+const WM_PUT_AWAY: u32 = 0x8000 + 29;
 // QA only.
 const WM_QA_WIN: u32 = 0x8000 + 60;
 const WM_QA_CLICK: u32 = 0x8000 + 61;
@@ -110,6 +112,8 @@ thread_local! {
     static FIRST_FRAME: Cell<bool> = const { Cell::new(false) };
     /// Since when the pointer has rested at the bottom edge under a hidden dock (ms; < 0: not).
     static EDGE_SINCE: Cell<f64> = const { Cell::new(-1.0) };
+    /// Our messages that came while the app was busy, posted again when it is free.
+    static HELD: std::cell::RefCell<Vec<(isize, u32, usize, isize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 pub fn qa() -> bool {
@@ -716,7 +720,7 @@ fn log_state(app: &App) {
 fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let shellhook = SHELLHOOK.get();
     let created = TASKBAR_CREATED.get();
-    with_app(|app| {
+    let r = with_app(|app| {
         let r = match role(app, hwnd)? {
             Role::Main => main_message(app, msg, w, l, shellhook, created),
             Role::Bar(i) => bar_message(app, i, hwnd, msg, w, l),
@@ -739,8 +743,17 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         }
         request_draw(app);
         r
-    })
-    .flatten()
+    });
+    // Done, and not inside another action: messages held meanwhile go out now.
+    if r.is_some() {
+        for (h, m, hw, hl) in HELD.with(|h| std::mem::take(&mut *h.borrow_mut())) {
+            // SAFETY: posting to our own window.
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), m, WPARAM(hw), LPARAM(hl));
+            }
+        }
+    }
+    r.flatten()
 }
 
 fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, created: u32) -> Option<LRESULT> {
@@ -770,6 +783,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 make_bars(app);
             }
         }
+        return Some(LRESULT(0));
+    }
+    // QA messages drive only a QA run: any program on the desktop can post to our window.
+    if !app.qa && (WM_QA_WIN..=WM_QA_POINT).contains(&msg) {
         return Some(LRESULT(0));
     }
     match msg {
@@ -936,6 +953,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         winkey::WM_WINKEY | WM_QA_WIN | WM_SECOND => {
             app.toggle_launcher(None);
             qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        WM_PUT_AWAY => {
+            app.put_everything_away();
             Some(LRESULT(0))
         }
         winkey::WM_WINNUM | WM_QA_WINNUM => {
@@ -1369,13 +1390,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
     if let Some(r) = handle(hwnd, msg, w, l) {
         return r;
     }
-    // Messages that came while Glassbar was busy (a call inside an action sent them): ours are
-    // posted again, everything else gets the default.
+    // Messages that came while Glassbar was busy (a call inside an action pumps messages, such
+    // as a menu waiting for a pick): ours are held and posted once the action is done (posting
+    // them again at once would go round the inner loop at full speed until it ends), everything
+    // else gets the default. The Windows key also ends a menu that is open, as Start would.
     if (0x8000..0xC000).contains(&msg) && APP.with(|a| a.try_borrow_mut().is_err()) {
-        // SAFETY: posting to our own window.
-        unsafe {
-            let _ = PostMessageW(Some(hwnd), msg, w, l);
+        let mut msg = msg;
+        if msg == winkey::WM_WINKEY && ui::IN_MENU.load(Ordering::Relaxed) {
+            // SAFETY: ends this thread's menu.
+            unsafe {
+                let _ = EndMenu();
+            }
+            msg = WM_PUT_AWAY;
         }
+        HELD.with(|h| h.borrow_mut().push((hwnd.0 as isize, msg, w.0, l.0)));
         return LRESULT(0);
     }
     // SAFETY: default handling for our own window.
