@@ -682,6 +682,9 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             Role::Popup => popup_message(app, hwnd, msg, w, l),
             Role::Edge(i) => {
                 if msg == WM_MOUSEMOVE {
+                    // Not over a game or anything else full screen (looked at now: the edge may
+                    // still be up from before it took the screen).
+                    app.check_covered();
                     app.bring_out(i);
                     set_timer(app.main, T_AUTOHIDE, 250);
                 }

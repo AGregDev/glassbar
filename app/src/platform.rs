@@ -16,6 +16,17 @@ pub const GLASSBAR_MARK: usize = 0x6C61_7373;
 const NO_WINDOW: u32 = 0x0800_0000;
 
 /// Brings a window to the front, restoring it when minimized.
+/// Whether Windows says something full screen is running (a Direct3D game, a presentation,
+/// a full-screen app): its taskbar stays away then, and so does the dock.
+pub fn full_screen_busy() -> bool {
+    use windows::Win32::UI::Shell::*;
+    // SAFETY: writes into a local.
+    match unsafe { SHQueryUserNotificationState() } {
+        Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
+        Err(_) => false,
+    }
+}
+
 pub fn focus(h: HWND) {
     // SAFETY: Win32 calls on window handles; AttachThreadInput is undone before returning.
     unsafe {

@@ -546,8 +546,13 @@ impl App {
     /// Whether the program in front covers a whole screen (a game, a video): the dock on that
     /// screen steps aside until it does not.
     pub fn check_covered(&mut self) {
-        let fg = self.tracker.foreground;
-        let full = fg != 0 && !self.qa && covers_screen(HWND(fg as *mut _));
+        // The window in front now (the tracker's may lag behind a game taking the screen).
+        // SAFETY: reads which window is in front.
+        let now_fg = unsafe { GetForegroundWindow() }.0 as isize;
+        let fg = if now_fg != 0 { now_fg } else { self.tracker.foreground };
+        // Full screen as Windows sees it too (a game, a presentation), as the taskbar does.
+        let busy = !self.qa && crate::platform::full_screen_busy();
+        let full = fg != 0 && !self.qa && (covers_screen(HWND(fg as *mut _)) || busy);
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
         for i in 0..self.bars.len() {
             let covered = on == Some(self.bars[i].screen.handle);
@@ -580,6 +585,9 @@ impl App {
         }
         let target = if show { 1.0 } else { 0.0 };
         let moving = (b.shown - target).abs() > 0.001;
+        if moving || (b.shown > 0.0) != show {
+            crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
+        }
         let b = &self.bars[i];
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
@@ -651,7 +659,8 @@ impl App {
 
     /// The pointer reached the bottom edge of an auto-hidden dock's screen.
     pub fn bring_out(&mut self, i: usize) {
-        if i < self.bars.len() && !self.bars[i].out {
+        // (Over something full screen the pointer at the bottom belongs to it, as with the taskbar.)
+        if i < self.bars.len() && !self.bars[i].out && !self.bars[i].covered {
             self.bars[i].out = true;
             self.place_bar(i);
         }
@@ -1715,10 +1724,13 @@ fn covers_screen(h: HWND) -> bool {
     if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") || class.starts_with("Glassbar") {
         return false;
     }
-    // A maximized window is not full screen, though it reaches past the screen's edges (by its
-    // borders) when nothing reserves the bottom (auto-hide): the dock still comes out over it.
+    // A maximized window with a title bar is not full screen, though it reaches past the
+    // screen's edges (by its borders) when nothing reserves the bottom (auto-hide): the dock
+    // still comes out over it. (Games maximize without one, and stay full screen.)
+    // SAFETY: reads a window's state and style.
+    let titled = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 };
     // SAFETY: reads a window's state.
-    if unsafe { IsZoomed(h) }.as_bool() {
+    if titled && unsafe { IsZoomed(h) }.as_bool() {
         return false;
     }
     let mut r = RECT::default();
