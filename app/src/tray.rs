@@ -158,6 +158,8 @@ struct Tray {
     notify_msg: u32,
     icons: Vec<Icon>,
     picture: u32,
+    /// A QA run: nothing is passed on to Explorer.
+    qa: bool,
 }
 
 thread_local! {
@@ -308,7 +310,19 @@ fn on_copydata(cds: &COPYDATASTRUCT) -> Option<bool> {
 
 /// Passes a message on to Explorer's `Shell_TrayWnd`, waiting at most a second.
 fn to_explorer(msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let explorer = TRAY.with(|t| t.borrow().explorer);
+    // Explorer's window is looked up again when it is not known yet (messages can come before
+    // `start`, from Glassbar's own `taskbar::hide`) or Explorer restarted.
+    let explorer = TRAY.with(|t| {
+        let mut t = t.borrow_mut();
+        if t.qa {
+            return 0;
+        }
+        // SAFETY: a plain check of a window handle.
+        if t.explorer == 0 || !unsafe { IsWindow(Some(HWND(t.explorer as *mut _))) }.as_bool() {
+            t.explorer = explorer_tray();
+        }
+        t.explorer
+    });
     if explorer == 0 {
         return None;
     }
@@ -372,6 +386,7 @@ pub fn start(host: isize, notify: isize, msg: u32, qa: bool) {
         t.explorer = explorer;
         t.notify = notify;
         t.notify_msg = msg;
+        t.qa = qa;
     });
     if !qa {
         raise();

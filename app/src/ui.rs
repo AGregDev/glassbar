@@ -20,13 +20,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The dock's measures in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
-    pub const BAR_H: f32 = 56.0;
+    pub const BAR_H: f32 = 64.0;
     pub const GAP: f32 = 8.0;
-    pub const PAD: f32 = 6.0;
-    pub const SLOT: f32 = 44.0;
-    pub const ICON: f32 = 30.0;
-    pub const SMALL_SLOT: f32 = 30.0;
-    pub const SEP: f32 = 13.0;
+    pub const PAD: f32 = 8.0;
+    pub const SLOT: f32 = 52.0;
+    pub const ICON: f32 = 38.0;
+    pub const SMALL_SLOT: f32 = 34.0;
+    pub const SEP: f32 = 16.0;
     pub const LAUNCHER_W: f32 = 620.0;
     pub const LAUNCHER_H: f32 = 600.0;
     pub const ROW_H: f32 = 42.0;
@@ -47,6 +47,10 @@ pub enum Spot {
     Volume,
     Battery,
     Clock,
+    /// What is playing: its art and title (opens the control center).
+    Media,
+    /// Play or pause what is playing.
+    MediaPlay,
 }
 
 impl Spot {
@@ -61,6 +65,8 @@ impl Spot {
             Spot::Volume => 1004,
             Spot::Battery => 1005,
             Spot::Clock => 1006,
+            Spot::Media => 1007,
+            Spot::MediaPlay => 1008,
             Spot::Tray(i) => 2000 + i,
         }
     }
@@ -74,6 +80,8 @@ impl Spot {
             1004 => Spot::Volume,
             1005 => Spot::Battery,
             1006 => Spot::Clock,
+            1007 => Spot::Media,
+            1008 => Spot::MediaPlay,
             2000..=2999 => Spot::Tray(c - 2000),
             _ => return None,
         })
@@ -99,6 +107,10 @@ pub struct Bar {
     /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
     pub edge: Option<HWND>,
     pub dirty: bool,
+    /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
+    /// it was last made for (x, y, w, h).
+    pub backdrop: Option<crate::liquid::Backdrop>,
+    pub glass_at: (i32, i32, i32, i32),
 }
 
 /// A dock button: a pinned app, an open app, or both.
@@ -119,6 +131,35 @@ pub enum PopupSpot {
     Window(usize),
     Close(usize),
     Tray(usize),
+    /// A button of the control center or the calendar (`tile::…`).
+    Tile(u8),
+    /// A slider of the control center (`slider::…`).
+    Slider(u8),
+    /// The calendar's previous (-1) or next (1) month.
+    Month(i32),
+}
+
+/// The control center's and calendar's buttons.
+pub mod tile {
+    pub const WIFI: u8 = 0;
+    pub const BLUETOOTH: u8 = 1;
+    pub const MUTE: u8 = 2;
+    pub const CAPTURE: u8 = 3;
+    pub const SETTINGS: u8 = 4;
+    pub const POWER: u8 = 5;
+    pub const WIFI_SETTINGS: u8 = 6;
+    pub const PREVIOUS: u8 = 7;
+    pub const PLAY: u8 = 8;
+    pub const NEXT: u8 = 9;
+    pub const NOTIFICATIONS: u8 = 10;
+    pub const TODAY: u8 = 11;
+    pub const BLUETOOTH_SETTINGS: u8 = 12;
+    pub const SOUND_SETTINGS: u8 = 13;
+}
+
+pub mod slider {
+    pub const VOLUME: u8 = 0;
+    pub const BRIGHTNESS: u8 = 1;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -126,6 +167,17 @@ pub enum PopupKind {
     Label(String),
     Previews { item: usize, windows: Vec<(isize, String)> },
     Overflow,
+    /// Wi-Fi, Bluetooth, sound, brightness, what is playing, power.
+    Control,
+    /// The month (`month` months from this one), today's date and time.
+    Calendar { month: i32 },
+}
+
+impl PopupKind {
+    /// A panel stays open until clicked off, not just pointed off.
+    pub fn sticky(&self) -> bool {
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. })
+    }
 }
 
 pub struct Popup {
@@ -142,6 +194,8 @@ pub struct Popup {
     pub hover: Option<PopupSpot>,
     pub thumbs: Vec<isize>,
     pub dirty: bool,
+    /// The slider being dragged.
+    pub slide: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -263,6 +317,14 @@ pub struct App {
     pub recent_docs: Vec<(String, String)>,
     pub quit: bool,
     pub frames: u64,
+    /// Each button's magnification (1.0 at rest), and when it was last stepped.
+    pub mag: Vec<f32>,
+    pub mag_at: f64,
+    /// Something is still moving: draw again next frame.
+    pub animating: bool,
+    pub media: crate::media::Media,
+    pub playing: Option<crate::media::NowPlaying>,
+    pub controls: crate::controls::Controls,
 }
 
 pub fn now() -> f64 {
@@ -518,6 +580,8 @@ impl App {
     /// A click on the dock. `shift`, `ctrl`: the keys held.
     pub fn click(&mut self, bar: usize, spot: Spot, press: Press, middle: bool, shift: bool, ctrl: bool) {
         crate::log(&format!("click {:?} {:?}{}", spot, press, if middle { " middle" } else { "" }));
+        // A second click on what opened a panel closes it.
+        let was = self.popup.kind.clone();
         self.hide_popup();
         match spot {
             Spot::Launcher => match press {
@@ -542,14 +606,19 @@ impl App {
                     tray::click(icon, press, x, y);
                 }
             }
-            Spot::Net | Spot::Volume | Spot::Battery => {
-                if press != Press::Right {
-                    status::open_quick_settings();
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => {
+                if press != Press::Right && was != Some(PopupKind::Control) {
+                    self.open_panel(bar, PopupKind::Control, spot);
                 }
             }
             Spot::Clock => {
+                if press != Press::Right && !matches!(was, Some(PopupKind::Calendar { .. })) {
+                    self.open_panel(bar, PopupKind::Calendar { month: 0 }, spot);
+                }
+            }
+            Spot::MediaPlay => {
                 if press != Press::Right {
-                    status::open_notifications();
+                    self.media_command(crate::media::Cmd::Toggle);
                 }
             }
         }
@@ -854,7 +923,7 @@ impl App {
         if self.drag.is_some() || self.launcher.open {
             return;
         }
-        if self.popup.kind == Some(PopupKind::Overflow) {
+        if self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
             return;
         }
         match spot {
@@ -888,6 +957,175 @@ impl App {
                 let tip = long_date();
                 self.show_label(bar, spot, tip);
             }
+            Spot::Media => {
+                if let Some(p) = &self.playing {
+                    let tip = if p.artist.is_empty() { p.title.clone() } else { format!("{} · {}", p.title, p.artist) };
+                    self.show_label(bar, spot, tip);
+                }
+            }
+            Spot::MediaPlay => {
+                let tip = if self.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" };
+                self.show_label(bar, spot, tip.into());
+            }
+        }
+    }
+
+    // ---------- Panels: the control center and the calendar ----------
+
+    /// Opens a panel above a dock spot. It stays until clicked off (`T_PANEL` in main).
+    pub fn open_panel(&mut self, bar: usize, kind: PopupKind, spot: Spot) {
+        if kind == PopupKind::Control {
+            crate::controls::refresh(self.main.0 as isize);
+            self.controls = crate::controls::snapshot();
+            self.status_tick();
+        }
+        crate::log(&format!("panel {kind:?}"));
+        self.popup.bar = bar;
+        self.set_popup(Some(kind), Some(spot));
+        crate::start_panel_timer(self.main);
+    }
+
+    pub fn media_command(&mut self, c: crate::media::Cmd) {
+        let name = match c {
+            crate::media::Cmd::Toggle => "toggle",
+            crate::media::Cmd::Next => "next",
+            crate::media::Cmd::Previous => "previous",
+            _ => "refresh",
+        };
+        crate::log(&format!("action media {name}"));
+        if self.qa {
+            if let Some(p) = self.playing.as_mut()
+                && name == "toggle"
+            {
+                p.playing = !p.playing;
+            }
+        } else {
+            self.media.send(c);
+        }
+        self.dirty_bars();
+        self.popup.dirty = true;
+    }
+
+    /// What is playing changed (the `media` thread).
+    pub fn media_changed(&mut self) {
+        let now = self.media.snapshot();
+        if now != self.playing {
+            self.playing = now;
+            self.dirty_bars();
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The radios, network name or brightness changed (`controls`).
+    pub fn controls_changed(&mut self) {
+        let c = crate::controls::snapshot();
+        if c != self.controls {
+            self.controls = c;
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The control center grows or shrinks (brightness found, a track started), keeping its
+    /// bottom edge where it is.
+    fn fit_panel(&mut self) {
+        let Some(kind) = self.popup.kind.clone().filter(|k| *k == PopupKind::Control) else { return };
+        let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        if (w, h) == (self.popup.w, self.popup.h) {
+            return;
+        }
+        self.popup.y += self.popup.h - h;
+        (self.popup.w, self.popup.h) = (w, h);
+        // SAFETY: moves our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        self.popup.dirty = true;
+    }
+
+    /// A slider moved to `frac` (0 to 1) of its width.
+    pub fn slide(&mut self, which: u8, frac: f32) {
+        let v = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
+        match which {
+            slider::VOLUME => {
+                if let Some(now) = status::set_volume(v) {
+                    self.status.volume = Some(now);
+                }
+                self.dirty_bars();
+            }
+            _ => {
+                crate::controls::set_brightness(v, self.main.0 as isize);
+                self.controls.brightness = Some(v);
+            }
+        }
+        self.popup.dirty = true;
+    }
+
+    fn panel_tile(&mut self, t: u8) {
+        let main = self.main.0 as isize;
+        match t {
+            tile::WIFI => {
+                if let Some(on) = self.controls.wifi {
+                    crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
+                } else {
+                    status::open("ms-settings:network");
+                }
+            }
+            tile::BLUETOOTH => {
+                if let Some(on) = self.controls.bluetooth {
+                    crate::controls::set_radio(crate::controls::Radio::Bluetooth, !on, main);
+                }
+            }
+            tile::WIFI_SETTINGS => {
+                self.hide_popup();
+                status::open(if self.status.net == status::Net::Wired { "ms-settings:network-ethernet" } else { "ms-settings:network-wifi" });
+            }
+            tile::BLUETOOTH_SETTINGS => {
+                self.hide_popup();
+                status::open("ms-settings:bluetooth");
+            }
+            tile::SOUND_SETTINGS => {
+                self.hide_popup();
+                status::open("ms-settings:sound");
+            }
+            tile::MUTE => {
+                if let Some(v) = status::toggle_mute(self.status.volume) {
+                    self.status.volume = Some(v);
+                }
+                self.dirty_bars();
+            }
+            tile::CAPTURE => {
+                self.hide_popup();
+                // Win+Shift+S: Windows' own screen capture.
+                self.press_keys(&[VK_LWIN, VK_SHIFT, VIRTUAL_KEY(0x53)]);
+            }
+            tile::SETTINGS => {
+                self.hide_popup();
+                status::open("ms-settings:");
+            }
+            tile::POWER => {
+                let r = self.popup.hits.iter().find(|(s, _)| *s == PopupSpot::Tile(tile::POWER)).map_or(Rect::default(), |(_, r)| *r);
+                let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + r.y as i32);
+                use crate::platform::Power;
+                let m = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].iter().enumerate().map(|(n, p)| line(cmd::POWER + n as u32, p.name())).collect();
+                let owner = self.popup.hwnd;
+                self.open_menu(owner, x, y, m, MenuOn::Power);
+            }
+            tile::PREVIOUS => self.media_command(crate::media::Cmd::Previous),
+            tile::PLAY => self.media_command(crate::media::Cmd::Toggle),
+            tile::NEXT => self.media_command(crate::media::Cmd::Next),
+            tile::NOTIFICATIONS => {
+                self.hide_popup();
+                status::open_notifications();
+            }
+            tile::TODAY => {
+                if let Some(PopupKind::Calendar { .. }) = self.popup.kind {
+                    self.popup.kind = Some(PopupKind::Calendar { month: 0 });
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1002,6 +1240,10 @@ impl App {
                     tray::click(icon, press, x, y);
                     self.hide_popup();
                 }
+            }
+            (Some(_), PopupSpot::Tile(t)) => self.panel_tile(t),
+            (Some(PopupKind::Calendar { month }), PopupSpot::Month(d)) => {
+                self.popup.kind = Some(PopupKind::Calendar { month: month + d });
             }
             _ => {}
         }
@@ -1285,13 +1527,21 @@ impl App {
             Some(PopupKind::Label(t)) => json!({ "label": t }),
             Some(PopupKind::Previews { windows, .. }) => json!({ "previews": windows.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>() }),
             Some(PopupKind::Overflow) => json!({ "overflow": self.tray.iter().filter(|t| !t.promoted).count() }),
+            Some(PopupKind::Control) => json!({ "control": {
+                "wifi": self.controls.wifi, "bluetooth": self.controls.bluetooth, "network": self.controls.network,
+                "brightness": self.controls.brightness, "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),
+                "tiles": self.popup.hits.iter().filter_map(|(s, _)| match s { PopupSpot::Tile(t) => Some(*t), _ => None }).collect::<Vec<_>>(),
+            } }),
+            Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
         };
+        let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
             "popup": popup,
+            "playing": playing,
             "menu": menu,
             "bars": self.bars.len(),
             "frames": self.frames,

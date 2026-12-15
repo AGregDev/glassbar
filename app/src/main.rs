@@ -12,7 +12,11 @@ mod draw;
 mod gfx;
 mod glass;
 mod icons;
+mod controls;
 mod install;
+mod liquid;
+mod media;
+mod panels;
 mod platform;
 mod search;
 mod startmenu;
@@ -80,6 +84,8 @@ const T_LEAVE: usize = 4;
 const T_AUTOHIDE: usize = 5;
 const T_TRIM: usize = 6;
 const T_RAISE: usize = 7;
+const T_ANIM: usize = 8;
+const T_PANEL: usize = 9;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -141,6 +147,11 @@ fn kill_timer(hwnd: HWND, id: usize) {
     }
 }
 
+/// While a panel is open: watches for a click anywhere else, which closes it.
+pub fn start_panel_timer(main: HWND) {
+    set_timer(main, T_PANEL, 40);
+}
+
 pub fn start_leave_timer(main: HWND) {
     set_timer(main, T_LEAVE, 120);
 }
@@ -178,6 +189,7 @@ fn request_draw(app: &App) {
 
 fn draw_all(app: &mut App) {
     let t = now();
+    app.animating = false;
     for i in 0..app.bars.len() {
         if !app.bars[i].dirty {
             continue;
@@ -195,6 +207,7 @@ fn draw_all(app: &mut App) {
             app.bars[i].dirty = false;
         }
         let (w, h) = (app.bars[i].w as u32, app.bars[i].h as u32);
+        make_liquid(app, i);
         if app.bars[i].surface.is_none() {
             app.bars[i].surface = app.gfx.surface(app.bars[i].hwnd, w, h).ok();
         }
@@ -240,6 +253,43 @@ fn draw_all(app: &mut App) {
             app.popup.surface = Some(s);
         }
     }
+    if app.animating {
+        set_timer(app.main, T_ANIM, 15);
+    }
+}
+
+/// Makes dock `i`'s glass picture again when the dock moved or changed size (or the wallpaper
+/// changed: its backdrop was dropped).
+fn make_liquid(app: &mut App, i: usize) {
+    let b = &mut app.bars[i];
+    let at = (b.x, b.y, b.w, b.h);
+    let key = format!("liquid:{i}");
+    if b.backdrop.is_none() {
+        // The band from a little above the dock (the edges bend what lies just beyond them).
+        let t = now();
+        let reach = (40.0 * b.screen.scale) as i32;
+        b.backdrop = Some(liquid::backdrop(&b.screen, b.y - reach, b.y + b.h + reach));
+        log(&format!("wallpaper read in {:.0} ms", now() - t));
+        b.glass_at = (0, 0, 0, 0);
+    } else if b.glass_at == at && app.gfx.has_raw(&key) {
+        return;
+    }
+    let b = &mut app.bars[i];
+    let Some(bd) = &b.backdrop else { return };
+    // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
+    let margin = (12.0 * b.screen.scale) as i32;
+    // (Clamped to the screen, which is as far as a band can reach.)
+    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
+    if a < bd.y || z > bd.y + bd.h as i32 {
+        b.backdrop = None;
+        make_liquid(app, i);
+        return;
+    }
+    let s = b.screen.scale;
+    let px = liquid::compose(bd, b.x, b.y, b.w.max(0) as usize, b.h.max(0) as usize, view::DOCK_R * s, s);
+    let (w, h) = (b.w as u32, b.h as u32);
+    b.glass_at = at;
+    app.gfx.put_raw(&key, w, h, &px);
 }
 
 // ---------- Windows ----------
@@ -314,7 +364,8 @@ fn make_bars(app: &mut App) {
     }
     for screen in screens {
         let hwnd = create(c.bar, glass_ex(false), w!("Glassbar"));
-        view::glass(hwnd, false);
+        // The dock draws its own glass (`liquid`): no system blur, no DWM corners or border.
+        glass::plain(hwnd);
         let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
         let a = screen.area;
         let edge = if auto {
@@ -332,7 +383,7 @@ fn make_bars(app: &mut App) {
         if appbar_on {
             appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
         }
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0) });
     }
     app.check_covered();
 }
@@ -348,12 +399,14 @@ fn appbar(hwnd: HWND, rc: Option<RECT>) {
                 SHAppBarMessage(ABM_REMOVE, &mut d);
             }
             Some(rc) => {
-                SHAppBarMessage(ABM_NEW, &mut d);
+                let new = SHAppBarMessage(ABM_NEW, &mut d);
                 let h = rc.bottom - rc.top;
                 d.rc = rc;
-                SHAppBarMessage(ABM_QUERYPOS, &mut d);
+                let q = SHAppBarMessage(ABM_QUERYPOS, &mut d);
+                let asked = (d.rc.top, d.rc.bottom);
                 d.rc.top = d.rc.bottom - h;
-                SHAppBarMessage(ABM_SETPOS, &mut d);
+                let s = SHAppBarMessage(ABM_SETPOS, &mut d);
+                log(&format!("appbar new {new} query {q} {asked:?} set {s} -> {}..{}", d.rc.top, d.rc.bottom));
             }
         }
     }
@@ -477,8 +530,32 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         app.hover_popup(bar, spot);
                     }
                 }
+                T_PANEL => {
+                    if !app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
+                        kill_timer(app.main, T_PANEL);
+                        PANEL_DOWN.set(true);
+                    } else if !app.qa {
+                        // A press anywhere but the panel (or the dock, whose own click handles
+                        // it) closes the panel.
+                        // SAFETY: reads the buttons' and the pointer's state.
+                        let (down, p) = unsafe {
+                            let down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
+                            let mut p = POINT::default();
+                            let _ = GetCursorPos(&mut p);
+                            (down, p)
+                        };
+                        let inside = |x: i32, y: i32, w: i32, h: i32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
+                        let on_panel = inside(app.popup.x, app.popup.y, app.popup.w, app.popup.h);
+                        let on_dock = app.bars.iter().any(|b| inside(b.x, b.y, b.w, b.h));
+                        if down && !PANEL_DOWN.get() && !on_panel && !on_dock && app.menu_on.is_none() {
+                            app.hide_popup();
+                        }
+                        PANEL_DOWN.set(down);
+                    }
+                }
                 T_LEAVE => {
-                    if app.popup.kind.is_none() {
+                    // No pop-up, or a panel (which stays until clicked off): nothing to watch.
+                    if app.popup.kind.as_ref().is_none_or(PopupKind::sticky) {
                         kill_timer(app.main, T_LEAVE);
                     } else if !app.qa && app.pointer_left() {
                         app.hide_popup();
@@ -497,6 +574,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     }
                 }
                 T_RAISE => tray::raise(),
+                T_ANIM => {
+                    kill_timer(app.main, T_ANIM);
+                    app.dirty_bars();
+                }
                 _ => {}
             }
             Some(LRESULT(0))
@@ -522,6 +603,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.icons_ready();
             Some(LRESULT(0))
         }
+        media::WM_MEDIA => {
+            app.media_changed();
+            Some(LRESULT(0))
+        }
+        controls::WM_CONTROLS => {
+            app.controls_changed();
+            Some(LRESULT(0))
+        }
         WM_TRAY => {
             app.tray_changed();
             Some(LRESULT(0))
@@ -535,6 +624,13 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE => {
+            // A new wallpaper (SPI_SETDESKWALLPAPER): the docks' glass is made from it.
+            if w.0 == 0x14 {
+                for b in &mut app.bars {
+                    b.backdrop = None;
+                }
+                app.dirty_bars();
+            }
             // The screens' layout or scale changed (not just the work area, which our own app
             // bars change).
             let now: Vec<(isize, RECT, u32)> = glass::screens().iter().map(|s| (s.handle, s.area, (s.scale * 100.0) as u32)).collect();
@@ -630,6 +726,13 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             let spot = match l.0 {
                 1 => ui::PopupSpot::Close(w.0),
                 2 => ui::PopupSpot::Tray(w.0),
+                3 => ui::PopupSpot::Tile(w.0 as u8),
+                // A slider: w = which * 1000 + value (0 to 100).
+                4 => {
+                    app.slide((w.0 / 1000) as u8, (w.0 % 1000) as f32 / 100.0);
+                    return Some(LRESULT(0));
+                }
+                5 => ui::PopupSpot::Month(w.0 as i32 - 1),
                 _ => ui::PopupSpot::Window(w.0),
             };
             app.popup_click(spot, tray::Press::Left);
@@ -664,6 +767,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
 
 thread_local! {
     static EXPLORER: Cell<isize> = const { Cell::new(0) };
+    /// A mouse button was down at the panel timer's last look (a press counts once).
+    static PANEL_DOWN: Cell<bool> = const { Cell::new(true) };
 }
 
 fn qa_state(app: &App, _msg: u32) {
@@ -704,7 +809,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     // Moving along the dock with previews up: follow at once.
                     Some(sp @ Spot::Item(_)) if matches!(app.popup.kind, Some(PopupKind::Previews { .. } | PopupKind::Label(_))) => app.hover_popup(i, sp),
                     Some(_) => {
-                        if !matches!(app.popup.kind, Some(PopupKind::Overflow)) {
+                        if !app.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
                             app.hide_popup();
                         }
                         set_timer(app.main, T_HOVER, 400);
@@ -872,9 +977,20 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
 fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let (x, y) = xy(l);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
+    // Where a slider's pointer is, as a fraction of the slider's track.
+    let slide_to = |app: &mut App, n: u8| {
+        if let Some((_, r)) = app.popup.hits.iter().find(|(s, _)| *s == ui::PopupSpot::Slider(n)) {
+            let f = (x as f32 - r.x) / r.w.max(1.0);
+            app.slide(n, f);
+        }
+    };
     match msg {
         WM_MOUSEMOVE => {
             track_leave(hwnd);
+            if let Some(n) = app.popup.slide {
+                slide_to(app, n);
+                return Some(LRESULT(0));
+            }
             let h = spot_at(app);
             if h != app.popup.hover {
                 app.popup.hover = h;
@@ -882,7 +998,24 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> 
             }
             Some(LRESULT(0))
         }
+        WM_LBUTTONDOWN => {
+            if let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
+                app.popup.slide = Some(n);
+                // SAFETY: captures the pointer for our own window while the slider is dragged.
+                unsafe { SetCapture(hwnd) };
+                slide_to(app, n);
+            }
+            Some(LRESULT(0))
+        }
         WM_LBUTTONUP => {
+            if app.popup.slide.take().is_some() {
+                // SAFETY: lets go of the capture taken on the press.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                app.popup.dirty = true;
+                return Some(LRESULT(0));
+            }
             if let Some(s) = spot_at(app) {
                 app.popup_click(s, tray::Press::Left);
             }
@@ -1195,11 +1328,12 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
-    view::glass(popup, true);
+    view::glass(popup, false);
     let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
     let store = store::Store::open(&data);
     let entries = apps::load_entries(&cache);
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
+    let cache_for_media = cache.clone();
     let mut tracker = tasks::Tracker::default();
     if qa {
         tracker.only_class = Some("GlassbarStandin");
@@ -1213,7 +1347,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         main,
         bars: Vec::new(),
         launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0 },
-        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
         tracker,
         entries,
         pins: Vec::new(),
@@ -1231,7 +1365,18 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         recent_docs: Vec::new(),
         quit: false,
         frames: 0,
+        mag: Vec::new(),
+        mag_at: 0.0,
+        animating: false,
+        media: media::Media::start(cache_for_media, main.0 as isize, !qa),
+        playing: None,
+        controls: Default::default(),
     };
+    if qa {
+        // A made-up track: a QA run never controls the real players.
+        app.media.set(Some(media::NowPlaying { title: "Night Drive".into(), artist: "Glass Ensemble".into(), app: "Spotify".into(), playing: true, art: None }));
+        app.playing = app.media.snapshot();
+    }
     // Pins: saved ones, or on the first start Windows' own taskbar's.
     if !app.store.top_flag("imported") && !qa {
         app.pins = apps::windows_taskbar_pins(&app.entries);
@@ -1312,6 +1457,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         let mut threads = Vec::new();
         threads.extend(app.gfx.stop_decoder());
         threads.extend(app.icons.stop());
+        threads.extend(app.media.stop());
         for t in threads {
             let _ = t.join();
         }

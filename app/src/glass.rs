@@ -3,7 +3,8 @@
 //! The blur comes from the accent policy (`SetWindowCompositionAttribute`, what Windows' own
 //! taskbar and Start use). It is not documented, but unlike the documented system backdrops it
 //! keeps blurring while the window is inactive, which a taskbar always is. The corners come
-//! from DWM's rounded-corner preference.
+//! from DWM's rounded-corner preference. The dock is the exception: it draws its own glass
+//! from the wallpaper (`liquid.rs`).
 
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
@@ -48,12 +49,26 @@ pub fn make_glass(hwnd: HWND, argb: u32, small: bool) {
             let mut data = CompositionData { attribute: WCA_ACCENT_POLICY, data: (&mut policy as *mut AccentPolicy).cast(), size: std::mem::size_of::<AccentPolicy>() };
             let _ = set(hwnd, &mut data);
         }
+        // DWM rounds the corners (smoothly: it is DWM that clips the blur), and draws no border:
+        // the drawn rim is the edge.
         let corner = if small { DWMWCP_ROUNDSMALL } else { DWMWCP_ROUND };
+        corners(hwnd, corner, 0xFFFF_FFFE);
+    }
+}
+
+/// A window that draws everything itself, transparent parts included (the dock's liquid
+/// glass): square, no border, no blur behind it.
+pub fn plain(hwnd: HWND) {
+    corners(hwnd, DWMWCP_DONOTROUND, 0xFFFF_FFFE);
+}
+
+fn corners(hwnd: HWND, corner: DWM_WINDOW_CORNER_PREFERENCE, border: u32) {
+    // SAFETY: DWM attributes on our own window, from locals of the sizes given.
+    unsafe {
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, (&corner as *const DWM_WINDOW_CORNER_PREFERENCE).cast(), 4);
-        // Dark borders, matching the dark glass.
         let dark: BOOL = TRUE;
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, (&dark as *const BOOL).cast(), 4);
-        let border: u32 = 0x00_3a_3a_3a;
+        // DWMWA_COLOR_NONE: no border.
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, (&border as *const u32).cast(), 4);
     }
 }

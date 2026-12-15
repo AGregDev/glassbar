@@ -463,6 +463,23 @@ impl Gfx {
         unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius }, self.color(c), width, None) };
     }
 
+    /// A rounded shape filled (`stroke` None) or outlined with a vertical gradient: the glass's
+    /// rim light and sheen. Stops are fractions of the shape's height.
+    pub fn glass_gradient(&self, r: Rect, radius: f32, stops: &[(f32, Color)], stroke: Option<f32>) {
+        let s: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|(p, c)| D2D1_GRADIENT_STOP { position: *p, color: c.d2d() }).collect();
+        // SAFETY: inside BeginDraw/EndDraw; brush resources live for this call.
+        unsafe {
+            let Ok(coll) = self.dc.CreateGradientStopCollection(&s, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT) else { return };
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v(r.x, r.y), endPoint: v(r.x, r.bottom()) };
+            let Ok(b) = self.dc.CreateLinearGradientBrush(&props, None, &coll) else { return };
+            let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+            match stroke {
+                Some(w) => self.dc.DrawRoundedRectangle(&rr, &b, w, None),
+                None => self.dc.FillRoundedRectangle(&rr, &b),
+            }
+        }
+    }
+
     /// A linear gradient from `a` to `b` over `r` (vertical when `vertical`), with stops at
     /// fractions: used only as a scrim to keep text readable over art.
     pub fn gradient(&self, r: Rect, stops: &[(f32, Color)], vertical: bool) {
@@ -603,6 +620,10 @@ impl Gfx {
             self.dc.SetTransform(&m);
             if filled {
                 self.dc.FillGeometry(&g, self.color(c), None);
+                // An outline too (in the icon's 24-unit grid), for the shape's open lines.
+                if stroke > 0.0 {
+                    self.dc.DrawGeometry(&g, self.color(c), stroke, &self.round);
+                }
             } else {
                 self.dc.DrawGeometry(&g, self.color(c), stroke, &self.round);
             }

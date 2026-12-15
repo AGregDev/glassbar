@@ -14,9 +14,12 @@ each screen. It does what the taskbar does, faster, and nothing else.
 - **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
   tools, sums, a command to run, or carry the search on in Windows' file search or the web.
   Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
-- **Windows' own panels.** The network, volume and battery icons open Windows' Quick Settings;
-  the clock opens notifications and the calendar; settings links open Windows Settings. Glassbar
-  has no panels of its own.
+- **Its own control center and calendar.** Windows' Quick Settings and calendar flyouts look
+  broken with the taskbar hidden, so Glassbar has its own: Wi-Fi, Bluetooth, volume, brightness,
+  now playing, capture, Settings and power; the time, date and month. Everything deeper links to
+  Windows Settings.
+- **Liquid glass.** The dock's glass is drawn from the wallpaper behind it (blur, bent edges, a
+  rim of light) with smooth corners; the panels use the system blur with Windows' own corners.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Under 60 MB of memory, no CPU at rest.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
@@ -25,7 +28,6 @@ each screen. It does what the taskbar does, faster, and nothing else.
 ## On purpose, not in Glassbar
 
 - CPU, memory or uptime read-outs, phone links, widgets, weather, news.
-- Its own quick settings, volume or calendar panels: Windows' own open instead.
 - Themes and a settings window. The few settings are in the dock's right-click menu: hide
   automatically, all displays, start with Windows, web search engine.
 

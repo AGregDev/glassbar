@@ -91,7 +91,10 @@ function Fingerprint {
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
         Desktop = 0x8000 + 70; Flash = 0x8000 + 81 }
-$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Tray = 2000 }
+$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Tray = 2000 }
+# The control center's and calendar's buttons (ui::tile), and how a QA message names them.
+$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29 }
 
@@ -282,10 +285,39 @@ if ($ti -ge 0) {
 }
 
 # ---------------------------------------------------------------- status and system buttons
-Mark; Main-Post $M.Click $Spot.Net $Press.Left
-Check 'B1 network, volume and battery open Quick Settings' (Logged 'action open ms-actioncenter:controlcenter')
-Mark; Main-Post $M.Click $Spot.Clock $Press.Left
-Check 'B2 the clock opens notifications and the calendar' (Logged 'action open ms-actioncenter:$')
+Mark; Main-Post $M.Click $Spot.Net $Press.Left 600
+$s = State
+$cc = $s.popup.control
+Check 'B1 network, volume and battery open the control center' ($cc -and $cc.network -eq 'Home' -and @($cc.tiles).Count -ge 8) "tiles $(@($cc.tiles) -join ',')"
+Shot $script:popup 'control'
+Mark; Main-Post $M.Popup $Tile.Bluetooth $PopupAs.Tile 400
+$s = State
+Check 'C4 the Bluetooth tile switches the radio' ((Logged 'action radio Bluetooth on') -and $s.popup.control.bluetooth -eq $true)
+Mark; Main-Post $M.Popup 25 $PopupAs.Slider 300
+$s = State
+Check 'C5 the volume slider sets the volume' ((Logged 'action set-volume 25') -and $s.popup.control.volume -eq 25)
+Mark; Main-Post $M.Popup (1000 + 40) $PopupAs.Slider 300
+Check 'C6 the brightness slider sets the brightness' (Logged 'action brightness 40')
+Mark; Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
+$s = State
+Check 'C7 mute' ((Logged 'action mute') -and $s.popup.control.muted -eq $true)
+Mark; Main-Post $M.Popup $Tile.Play $PopupAs.Tile 300
+$s = State
+Check 'C8 play and pause what is playing' ((Logged 'action media toggle') -and $s.playing.playing -eq $false)
+Mark; Main-Post $M.Click $Spot.Net $Press.Left 400
+$s = State
+Check 'C9 a second click closes the control center' ($null -eq $s.popup)
+Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
+$s = State
+Check 'B2 the clock opens the calendar' ($s.popup.calendar -and $s.popup.calendar.title -eq 'December 2026') "$($s.popup.calendar.title)"
+Shot $script:popup 'calendar'
+Main-Post $M.Popup 2 $PopupAs.Month 300
+$s = State
+Check 'C10 the calendar moves to the next month' ($s.popup.calendar.month -eq 1 -and $s.popup.calendar.title -eq 'January 2027') "$($s.popup.calendar.title)"
+Mark; Main-Post $M.Popup $Tile.Notifications $PopupAs.Tile 300
+Check 'C11 notifications are one click away' (Logged 'action open ms-actioncenter:$')
+Mark; Main-Post $M.Click $Spot.MediaPlay $Press.Left 300
+Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggle')
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
 Mark; Main-Post $M.Click $Spot.TaskView $Press.Left

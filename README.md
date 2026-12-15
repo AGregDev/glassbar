@@ -1,8 +1,9 @@
 # Glassbar
 
 A floating glass dock that replaces the Windows 11 taskbar. It has everything the taskbar
-does, and a Windows key that opens search the moment you press it. Nothing else: no system
-monitors, no phone link, no settings panels of its own.
+does, and a Windows key that opens search the moment you press it. Its glass is drawn from
+your wallpaper: blurred, bent at the edges like a thick pane, with a rim of light. No system
+monitors, no phone link, no widgets.
 
 ![The dock](docs/screenshots/dock.png)
 
@@ -23,9 +24,19 @@ monitors, no phone link, no settings panels of its own.
 
   ![Search](docs/screenshots/launcher-search.png)
 
-- **Notification area.** Programs' tray icons, with hidden ones behind an arrow. Network, volume
-  (scroll to change) and battery open Windows' Quick Settings. The clock opens notifications
-  and the calendar.
+- **Notification area.** Programs' tray icons, with hidden ones behind an arrow, and network,
+  volume (scroll to change), battery, clock and date.
+- **Control center.** Network, volume or battery opens it: switch Wi-Fi and Bluetooth (the
+  arrow opens their Settings page), set the volume and mute, set the screen's brightness (on
+  screens that allow it over DDC/CI), play, pause and skip what is playing, take a screenshot,
+  open Settings, and lock, sleep, restart or shut down.
+
+  ![Control center](docs/screenshots/control.png)
+
+- **Calendar.** The clock opens the time, the date and the month, with Windows' notifications
+  one click away.
+- **Now playing.** While music or a video plays (Spotify, a browser, any player Windows knows),
+  the dock shows its art and title with a play and pause button.
 - **Task View, Show desktop, Task Manager.** All from the dock.
 - **Settings** are in the dock's right-click menu: hide automatically, show on all displays,
   start with Windows, and which search engine the web search uses.

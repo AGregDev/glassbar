@@ -5,7 +5,8 @@ the checks a release must pass.
 
 Glassbar is one native Rust executable with no web engine, built the way Sofa is
 (github.com/AGregDev/sofa): Direct2D, DirectWrite and WIC drawn into DirectComposition swap
-chains, on windows with the system's acrylic blur behind them.
+chains. The dock draws its own glass from the wallpaper (`liquid.rs`); the launcher and pop-ups use
+the system's acrylic blur behind them.
 
 ## Commands
 
@@ -32,19 +33,24 @@ and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA)
 | `app/src/ui.rs` | state and behaviour: buttons, clicks, menus, pop-ups, launcher, settings, `state()` for QA |
 | `app/src/view.rs` | all drawing: dock, launcher, pop-ups, DWM thumbnails |
 | `app/src/gfx.rs` | Direct2D on DirectComposition swap chains, DirectWrite (Figtree), WIC decode thread, icons |
-| `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), rounded corners, screens |
+| `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), DWM corners, screens |
+| `app/src/liquid.rs` | the dock's liquid glass: the wallpaper behind it, blurred, bent at the edges, lit |
+| `app/src/panels.rs` | the control center and the calendar (layout and drawing) |
+| `app/src/controls.rs` | radios, network name, brightness (DDC/CI), on short threads |
+| `app/src/media.rs` | what is playing (Windows' media sessions), on the `media` thread |
 | `app/src/tasks.rs` | open windows (Alt-Tab rules, cloaking, app IDs), activate, minimize, close |
 | `app/src/apps.rs` | pins, Start menu entries, which window belongs to which app, launching, the `icons` thread |
 | `app/src/search.rs` | the launcher's search: apps, Settings pages, tools, sums, run, files, web |
 | `app/src/tray.rs` | the notification area: a `Shell_TrayWnd` window receiving `Shell_NotifyIcon`, forwarded to Explorer |
 | `app/src/taskbar.rs` | hides Windows' taskbar and gives it back; the guard |
 | `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Ctrl+Esc |
-| `app/src/status.rs` | network, volume, battery, clock; Quick Settings and notifications |
+| `app/src/status.rs` | network, volume (set, mute), battery, clock; notifications |
 | `app/src/platform.rs` | focus, shell execute, shortcuts, synthetic keys, clipboard, power |
 | `app/src/install.rs` | install, start with Windows, Start menu shortcut, Installed apps entry, uninstall |
 | `app/src/store.rs` | `%APPDATA%\glassbar\glassbar.json` |
 | `app/src/startmenu.rs` | Start menu enumeration and icons; runs only in the `--scan` child |
 | `qa/qa.ps1`, `qa/desktop.ps1` | the automated QA run and the desktop checks |
+| `qa/glass-sample.ps1` | renders the dock's glass from this PC's wallpaper to `shots\` (for working on the look) |
 
 ## Rules that keep Glassbar working
 

@@ -12,29 +12,44 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight"];
 
-/// The glass tint behind every window: dark, about two thirds opaque (ARGB).
-pub const TINT: u32 = 0xB0_16_16_1A;
+/// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
+/// to show through.
+pub const TINT: u32 = 0x78_18_18_1C;
+/// Corner radii (device-independent pixels): the dock, the large panels, the small pop-ups.
+/// The panels' corners are DWM's (8 px at 96 dpi), so the drawn rim follows them.
+pub const DOCK_R: f32 = 22.0;
+pub const PANEL_R: f32 = 8.0;
+pub const POPUP_R: f32 = 8.0;
 
-const TEXT: Color = Color(1.0, 1.0, 1.0, 0.95);
-const DIM: Color = Color(1.0, 1.0, 1.0, 0.62);
-const FAINT: Color = Color(1.0, 1.0, 1.0, 0.42);
-const HOVER: Color = Color(1.0, 1.0, 1.0, 0.10);
+/// The liquid glass over the blur: a soft sheen falling from the top, and a rim of light that
+/// is brightest along the top edge, as on a curved pane.
+fn glass_surface(app: &mut App, w: f32, h: f32, radius: f32, s: f32) {
+    let r = Rect::new(0.0, 0.0, w, h);
+    app.gfx.glass_gradient(r, radius, &[(0.0, Color(1.0, 1.0, 1.0, 0.10)), (0.45, Color(1.0, 1.0, 1.0, 0.025)), (1.0, Color(1.0, 1.0, 1.0, 0.04))], None);
+    let rim = r.inset(0.5 * s.max(1.0));
+    app.gfx.glass_gradient(rim, radius - 0.5, &[(0.0, Color(1.0, 1.0, 1.0, 0.50)), (0.35, Color(1.0, 1.0, 1.0, 0.16)), (0.8, Color(1.0, 1.0, 1.0, 0.08)), (1.0, Color(1.0, 1.0, 1.0, 0.22))], Some(1.0 * s.max(1.0)));
+}
+
+pub const TEXT: Color = Color(1.0, 1.0, 1.0, 0.95);
+pub const DIM: Color = Color(1.0, 1.0, 1.0, 0.62);
+pub const FAINT: Color = Color(1.0, 1.0, 1.0, 0.42);
+pub const HOVER: Color = Color(1.0, 1.0, 1.0, 0.10);
 const PRESSED: Color = Color(1.0, 1.0, 1.0, 0.06);
 const ACTIVE: Color = Color(1.0, 1.0, 1.0, 0.08);
 const SELECTED: Color = Color(1.0, 1.0, 1.0, 0.13);
-const LINE: Color = Color(1.0, 1.0, 1.0, 0.09);
+pub const LINE: Color = Color(1.0, 1.0, 1.0, 0.09);
 /// The one accent: a window asking for attention.
 const ATTENTION: Color = Color::hex(0xFFB547);
 
-fn draw_icon(app: &mut App, name: &'static str, r: Rect, c: Color, s: f32) {
+pub fn draw_icon(app: &mut App, name: &'static str, r: Rect, c: Color, s: f32) {
     if let Some((n, svg)) = icon(name) {
         app.gfx.icon(n, svg, r, c, false, 1.5 * s.max(1.0) * (r.w / (24.0 * s)).clamp(0.6, 1.2));
     }
 }
 
-fn centered(r: Rect, side: f32) -> Rect {
+pub fn centered(r: Rect, side: f32) -> Rect {
     Rect::new(r.x + (r.w - side) / 2.0, r.y + (r.h - side) / 2.0, side, side)
 }
 
@@ -60,6 +75,16 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
             x += slot;
         }
     }
+    // What is playing: art and title, then play/pause.
+    if let Some(p) = app.playing.clone() {
+        x += size::SEP * s;
+        let tw = app.gfx.measure(&p.title, 13.0 * s, 500).0.max(app.gfx.measure(&p.artist, 11.0 * s, 400).0).min(MEDIA_TEXT_W * s);
+        let mw = 6.0 * s + 34.0 * s + 10.0 * s + tw + 4.0 * s;
+        hits.push((Spot::Media, Rect::new(x, top, mw, slot)));
+        x += mw;
+        hits.push((Spot::MediaPlay, Rect::new(x, top, small, slot)));
+        x += small;
+    }
     x += size::SEP * s;
     let shown = app.tray.iter().filter(|t| t.promoted).count();
     if app.tray.iter().any(|t| !t.promoted) {
@@ -79,8 +104,8 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
         x += small;
     }
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
-    let tw = app.gfx.measure(&time, 12.0 * s, 500).0.max(app.gfx.measure(&date, 11.0 * s, 400).0);
-    let cw = tw + 20.0 * s;
+    let tw = app.gfx.measure(&time, 16.0 * s, 500).0.max(app.gfx.measure(&date, 12.0 * s, 400).0);
+    let cw = tw + 24.0 * s;
     hits.push((Spot::Clock, Rect::new(x, top, cw, slot)));
     x += cw + size::PAD * s;
     app.bars[i].hits = hits;
@@ -91,9 +116,8 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let s = app.scale(i);
     let (w, h) = (app.bars[i].w as f32, app.bars[i].h as f32);
     let hits = app.bars[i].hits.clone();
-    // A faint lift over the glass, and a highlight along the top edge.
-    app.gfx.fill(Rect::new(0.0, 0.0, w, h), Color(1.0, 1.0, 1.0, 0.025), 0.0);
-    app.gfx.fill(Rect::new(0.0, 0.0, w, 1.0), Color(1.0, 1.0, 1.0, 0.07), 0.0);
+    app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
+    step_magnify(app, i);
     let hover = app.hover.filter(|(b, _)| *b == i).map(|(_, sp)| sp);
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     let mut seps: Vec<f32> = Vec::new();
@@ -102,6 +126,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         let group = match spot {
             Spot::Launcher | Spot::TaskView => 0,
             Spot::Item(_) => 1,
+            Spot::Media | Spot::MediaPlay => 3,
             _ => 2,
         };
         if group != last_group {
@@ -112,6 +137,8 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Item(n) => app.active_window(*n).is_some(),
             Spot::Launcher => app.launcher.open,
             Spot::Chevron => app.popup.kind == Some(PopupKind::Overflow),
+            Spot::Clock => matches!(app.popup.kind, Some(PopupKind::Calendar { .. })),
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => app.popup.kind == Some(PopupKind::Control),
             _ => false,
         };
         let bg = if pressed == Some(*spot) {
@@ -124,11 +151,12 @@ pub fn draw_bar(app: &mut App, i: usize) {
             None
         };
         let dragging = matches!(spot, Spot::Item(n) if app.drag.is_some() && app.items.get(*n).and_then(|it| it.pin) == app.drag);
-        if let Some(c) = bg {
-            app.gfx.fill(r.inset(2.0 * s), c, 8.0 * s);
+        let grows = matches!(spot, Spot::Item(_));
+        if let Some(c) = bg.filter(|_| !grows || pressed == Some(*spot)) {
+            app.gfx.fill(r.inset(4.0 * s), c, 12.0 * s);
         }
         if dragging {
-            app.gfx.stroke(r.inset(2.5 * s), Color(1.0, 1.0, 1.0, 0.35), 8.0 * s, 1.0 * s);
+            app.gfx.stroke(r.inset(4.5 * s), Color(1.0, 1.0, 1.0, 0.35), 12.0 * s, 1.0 * s);
         }
         draw_spot(app, i, *spot, *r, s);
     }
@@ -139,11 +167,20 @@ pub fn draw_bar(app: &mut App, i: usize) {
 
 fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
     match spot {
-        Spot::Launcher => draw_icon(app, "grid", centered(r, 20.0 * s), TEXT, s),
-        Spot::TaskView => draw_icon(app, "taskview", centered(r, 19.0 * s), TEXT, s),
+        Spot::Launcher => {
+            // The start button sits on its own small pane of lighter glass.
+            let tile = r.inset(6.0 * s);
+            app.gfx.glass_gradient(tile, 12.0 * s, &[(0.0, Color(1.0, 1.0, 1.0, 0.16)), (1.0, Color(1.0, 1.0, 1.0, 0.07))], None);
+            app.gfx.glass_gradient(tile.inset(0.5), 11.5 * s, &[(0.0, Color(1.0, 1.0, 1.0, 0.30)), (1.0, Color(1.0, 1.0, 1.0, 0.06))], Some(1.0));
+            draw_icon(app, "grid", centered(r, 20.0 * s), TEXT, s);
+        }
+        Spot::TaskView => draw_icon(app, "taskview", centered(r, 20.0 * s), TEXT, s),
         Spot::Item(n) => {
             let Some(it) = app.items.get(n).cloned() else { return };
-            let ir = centered(Rect::new(r.x, r.y - 2.0 * s, r.w, r.h), size::ICON * s);
+            // Magnified while the pointer is near: grows and lifts a little.
+            let m = app.mag.get(n).copied().unwrap_or(1.0);
+            let side = size::ICON * s * m;
+            let ir = centered(Rect::new(r.x, r.y - 3.0 * s - (m - 1.0) * 14.0 * s, r.w, r.h), side);
             let drawn = match app.icon_of(&it.icon_key).cloned() {
                 Some(path) => app.gfx.image(&path, ir, Fit::Contain, 0.0, 1.0).is_some(),
                 None => false,
@@ -155,21 +192,21 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
                 let active = app.active_window(n).is_some();
                 let flashing = app.flashing(n);
                 let (w, c) = if flashing {
-                    (16.0, ATTENTION)
+                    (14.0, ATTENTION)
                 } else if active {
-                    (16.0, TEXT)
+                    (14.0, TEXT)
                 } else {
-                    (6.0, Color(1.0, 1.0, 1.0, 0.55))
+                    (4.0, Color(1.0, 1.0, 1.0, 0.6))
                 };
-                let pill = Rect::new(r.x + (r.w - w * s) / 2.0, r.bottom() - 4.0 * s, w * s, 3.0 * s);
-                app.gfx.fill(pill, c, 1.5 * s);
+                let pill = Rect::new(r.x + (r.w - w * s) / 2.0, r.bottom() - 2.0 * s, w * s, 4.0 * s);
+                app.gfx.fill(pill, c, 2.0 * s);
             }
         }
-        Spot::Chevron => draw_icon(app, "chevronUp", centered(r, 16.0 * s), TEXT, s),
+        Spot::Chevron => draw_icon(app, "chevronUp", centered(r, 18.0 * s), TEXT, s),
         Spot::Tray(n) => {
             let icons: Vec<String> = app.tray.iter().filter(|t| t.promoted).map(|t| t.picture_key()).collect();
             if let Some(key) = icons.get(n) {
-                app.gfx.raw(key, centered(r, 16.0 * s), 1.0);
+                app.gfx.raw(key, centered(r, 18.0 * s), 1.0);
             }
         }
         Spot::Net => {
@@ -178,15 +215,15 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
                 Net::Wired => "network",
                 Net::None => "wifiOff",
             };
-            draw_icon(app, name, centered(r, 16.0 * s), TEXT, s);
+            draw_icon(app, name, centered(r, 19.0 * s), TEXT, s);
         }
         Spot::Volume => {
             let muted = app.status.volume.is_none_or(|(v, m)| m || v == 0);
-            draw_icon(app, if muted { "volumeX" } else { "sound" }, centered(r, 16.0 * s), TEXT, s);
+            draw_icon(app, if muted { "volumeX" } else { "sound" }, centered(r, 19.0 * s), TEXT, s);
         }
         Spot::Battery => {
             let Some((pct, charging)) = app.status.battery else { return };
-            let b = centered(r, 18.0 * s);
+            let b = centered(r, 21.0 * s);
             draw_icon(app, "battery", b, TEXT, s);
             // The level inside the outline (the outline is 16 x 10 of 24, from x 2, y 7).
             let u = b.w / 24.0;
@@ -200,10 +237,75 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
         Spot::Clock => {
             let (time, date) = (app.status.time.clone(), app.status.date.clone());
             let mid = r.y + r.h / 2.0;
-            app.gfx.text(&time, r.x, mid - 16.0 * s, r.w, 12.0 * s, 500, TEXT, Align::Center, 0, 0.0);
-            app.gfx.text(&date, r.x, mid + 1.0 * s, r.w, 11.0 * s, 400, DIM, Align::Center, 0, 0.0);
+            app.gfx.text(&time, r.x, mid - 20.0 * s, r.w, 16.0 * s, 500, TEXT, Align::Center, 0, 0.0);
+            app.gfx.text(&date, r.x, mid + 1.0 * s, r.w, 12.0 * s, 400, DIM, Align::Center, 0, 0.0);
+        }
+        Spot::Media => {
+            let Some(p) = app.playing.clone() else { return };
+            let art = Rect::new(r.x + 6.0 * s, r.y + (r.h - 34.0 * s) / 2.0, 34.0 * s, 34.0 * s);
+            draw_art(app, p.art.as_deref(), art, 8.0 * s, s);
+            let tx = art.right() + 10.0 * s;
+            let tw = r.right() - tx - 4.0 * s;
+            let mid = r.y + r.h / 2.0;
+            app.gfx.text(&p.title, tx, mid - 17.0 * s, tw, 13.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+            app.gfx.text(&p.artist, tx, mid + 1.0 * s, tw, 11.0 * s, 400, DIM, Align::Left, 1, 0.0);
+        }
+        Spot::MediaPlay => {
+            let playing = app.playing.as_ref().is_some_and(|p| p.playing);
+            draw_filled(app, if playing { "pause" } else { "play" }, centered(r, 16.0 * s), TEXT);
         }
     }
+}
+
+/// The widest a track's title gets on the dock.
+const MEDIA_TEXT_W: f32 = 150.0;
+
+/// A filled icon (play, pause, skip).
+pub fn draw_filled(app: &mut App, name: &'static str, r: Rect, c: Color) {
+    if let Some((n, svg)) = icon(name) {
+        // Filled, with the outline drawn too, so lines (a skip button's bar) show.
+        app.gfx.icon(n, svg, r, c, true, 2.0);
+    }
+}
+
+/// Album or video art, or a quiet tile with a note when there is none.
+pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f32, s: f32) {
+    let drawn = art.is_some_and(|p| app.gfx.image(p, r, Fit::Cover, radius, 1.0).is_some());
+    if !drawn {
+        app.gfx.fill(r, Color(1.0, 1.0, 1.0, 0.10), radius);
+        draw_icon(app, "sound", centered(r, r.w * 0.5), DIM, s);
+    }
+}
+
+/// Moves each button's magnification toward its target (the hovered button most, its
+/// neighbours a little), eased by time. Sets `app.animating` while anything still moves.
+fn step_magnify(app: &mut App, i: usize) {
+    let n = app.items.len();
+    app.mag.resize(n, 1.0);
+    let hovered = match app.hover {
+        Some((b, Spot::Item(h))) if b == i && app.drag.is_none() => Some(h),
+        _ => None,
+    };
+    let t = crate::now();
+    // After a rest, the first step is one frame long, not the whole rest.
+    let dt = if t - app.mag_at > 100.0 { 16.0 } else { (t - app.mag_at).max(0.0) as f32 };
+    app.mag_at = t;
+    let k = 1.0 - (-dt / 45.0).exp();
+    let mut moving = false;
+    for (j, m) in app.mag.iter_mut().enumerate() {
+        let target = match hovered {
+            Some(h) if h == j => 1.22,
+            Some(h) if h.abs_diff(j) == 1 => 1.07,
+            _ => 1.0,
+        };
+        *m += (target - *m) * k;
+        if (target - *m).abs() > 0.004 {
+            moving = true;
+        } else {
+            *m = target;
+        }
+    }
+    app.animating |= moving;
 }
 
 // ---------- Launcher ----------
@@ -239,12 +341,12 @@ pub fn content_height(l: &Launcher, s: f32) -> f32 {
 pub fn draw_launcher(app: &mut App) {
     let s = app.launcher.scale;
     let (w, h) = (app.launcher.w as f32, app.launcher.h as f32);
-    app.gfx.fill(Rect::new(0.0, 0.0, w, h), Color(1.0, 1.0, 1.0, 0.02), 0.0);
+    glass_surface(app, w, h, PANEL_R * s, s);
     let mut hits: Vec<(LSpot, Rect)> = Vec::new();
     // The search field, with the cursor in it.
     let field = Rect::new(20.0 * s, SEARCH_TOP * s, w - 40.0 * s, SEARCH_H * s);
-    app.gfx.fill(field, Color(1.0, 1.0, 1.0, 0.08), 10.0 * s);
-    app.gfx.stroke(field, Color(1.0, 1.0, 1.0, 0.10), 10.0 * s, 1.0);
+    app.gfx.fill(field, Color(1.0, 1.0, 1.0, 0.08), 14.0 * s);
+    app.gfx.glass_gradient(field.inset(0.5), 13.5 * s, &[(0.0, Color(1.0, 1.0, 1.0, 0.05)), (1.0, Color(1.0, 1.0, 1.0, 0.18))], Some(1.0));
     draw_icon(app, "search", Rect::new(field.x + 14.0 * s, field.y + (field.h - 18.0 * s) / 2.0, 18.0 * s, 18.0 * s), DIM, s);
     let tx = field.x + 44.0 * s;
     let ty = field.y + (field.h - 20.0 * s) / 2.0;
@@ -339,6 +441,8 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
             let rows = n.div_ceil(5) as f32;
             (cols * 36.0 * s + 16.0 * s, rows * 36.0 * s + 16.0 * s)
         }
+        PopupKind::Control => crate::panels::control_size(app, s),
+        PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
     }
 }
 
@@ -356,7 +460,7 @@ pub fn draw_popup(app: &mut App) {
     let Some(kind) = app.popup.kind.clone() else { return };
     let s = app.popup.scale;
     let (w, h) = (app.popup.w as f32, app.popup.h as f32);
-    app.gfx.fill(Rect::new(0.0, 0.0, w, h), Color(1.0, 1.0, 1.0, 0.03), 0.0);
+    glass_surface(app, w, h, POPUP_R * s, s);
     let mut hits: Vec<(PopupSpot, Rect)> = Vec::new();
     match &kind {
         PopupKind::Label(t) => {
@@ -402,6 +506,8 @@ pub fn draw_popup(app: &mut App) {
                 hits.push((PopupSpot::Tray(n), r));
             }
         }
+        PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
+        PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),
     }
     app.popup.hits = hits;
 }

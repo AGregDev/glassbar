@@ -1,6 +1,6 @@
 //! The dock's right end: network, volume, battery, and the clock, read from Windows. Clicking
-//! them opens Windows' own Quick Settings and Notification Center (`open_quick_settings`,
-//! `open_notifications`): no panels of Glassbar's own.
+//! them opens Glassbar's control center and calendar; Windows' notifications stay one click
+//! away in the calendar (`open_notifications`).
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
@@ -106,6 +106,37 @@ pub fn nudge_volume(step: i32) -> Option<(u32, bool)> {
     volume()
 }
 
+/// Sets the volume (the control center's slider), unmuting above 0.
+pub fn set_volume(pct: u32) -> Option<(u32, bool)> {
+    let pct = pct.min(100);
+    if crate::qa() {
+        crate::log(&format!("action set-volume {pct}"));
+        return Some((pct, false));
+    }
+    let ep = endpoint()?;
+    // SAFETY: plain setters on the default output.
+    unsafe {
+        let _ = ep.SetMasterVolumeLevelScalar(pct as f32 / 100.0, std::ptr::null());
+        let _ = ep.SetMute(pct == 0, std::ptr::null());
+    }
+    volume()
+}
+
+/// Mutes the sound, or brings it back.
+pub fn toggle_mute(now: Option<(u32, bool)>) -> Option<(u32, bool)> {
+    if crate::qa() {
+        crate::log("action mute");
+        return now.map(|(v, m)| (v, !m));
+    }
+    let ep = endpoint()?;
+    let (_, muted) = volume()?;
+    // SAFETY: a plain setter on the default output.
+    unsafe {
+        let _ = ep.SetMute(!muted, std::ptr::null());
+    }
+    volume()
+}
+
 pub fn battery() -> Option<(u32, bool)> {
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     let mut s = SYSTEM_POWER_STATUS::default();
@@ -161,17 +192,13 @@ pub fn network() -> Net {
     best
 }
 
-/// Windows' own Quick Settings (Wi-Fi, Bluetooth, sound, brightness).
-pub fn open_quick_settings() {
-    open("ms-actioncenter:controlcenter/&showFooter=true");
-}
-
-/// Windows' own Notification Center, with the calendar.
+/// Windows' own Notification Center.
 pub fn open_notifications() {
     open("ms-actioncenter:");
 }
 
-fn open(uri: &str) {
+/// Opens a Settings page or other URI (logged, and only logged in a QA run).
+pub fn open(uri: &str) {
     crate::log(&format!("action open {uri}"));
     if !crate::qa() {
         crate::platform::shell(uri, None, false);
