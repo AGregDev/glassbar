@@ -1,0 +1,404 @@
+<#
+.SYNOPSIS
+  Glassbar's automated QA run. Builds the release exe, starts it in QA mode (--qa: its own data
+  folder in %TEMP%\glassbar-qa, its own window classes and mutex; Windows' taskbar, the Windows
+  key and the real tray are left alone, and nothing is launched), opens made-up program windows
+  (--standin), drives the dock, launcher, menus, previews and tray with posted messages, checks
+  what the app reports in its log, saves screenshots to shots\, and measures start-up, memory
+  and idle CPU. Writes shots\qa.txt. Exit code 0 = all pass.
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File qa\qa.ps1
+#>
+param(
+  [string]$Exe = "$env:LOCALAPPDATA\glassbar-build\target\release\glassbar.exe",
+  [string]$Out = (Join-Path $PSScriptRoot '..\shots'),
+  [switch]$NoBuild
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class QaWin {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+}
+'@
+
+if (-not $NoBuild) {
+  $env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
+  $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
+  Push-Location (Join-Path $PSScriptRoot '..')
+  # cargo writes its progress to stderr, which Windows PowerShell treats as an error.
+  $ErrorActionPreference = 'Continue'
+  cmd /c "cargo build --release 2>&1" | Out-Null
+  $built = $LASTEXITCODE
+  $ErrorActionPreference = 'Stop'
+  Pop-Location
+  if ($built -ne 0) { Write-Host 'FAIL  build'; exit 1 }
+}
+
+$qaDir = Join-Path $env:TEMP 'glassbar-qa'
+$log = Join-Path $qaDir 'qa.log'
+$json = Join-Path $qaDir 'glassbar.json'
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out = (Resolve-Path $Out).Path
+Get-ChildItem $Out -Filter '*.png' -ErrorAction SilentlyContinue | Remove-Item -Force
+$results = New-Object System.Collections.Generic.List[string]
+$script:fails = 0
+
+# Bringing a window forward needs a desktop someone is using: Windows refuses focus changes to a
+# background program while no window is in front (a locked or sleeping screen, a remote
+# session). Those checks are skipped then; qa\desktop.ps1 covers them on the installed build.
+$script:skips = 0
+function Check-Focus([string]$name, $ok, [string]$detail = '') {
+  if ($script:interactive) { Check $name $ok $detail; return }
+  $line = "SKIP  $name  (no window in front: the desktop is not in use)"
+  $results.Add($line); Write-Host $line; $script:skips++
+}
+
+function Check([string]$name, $ok, [string]$detail = '') {
+  $ok = [bool]$ok
+  $mark = if ($ok) { 'PASS' } else { 'FAIL' }
+  $line = if ($detail) { "$mark  $name  ($detail)" } else { "$mark  $name" }
+  $results.Add($line)
+  Write-Host $line
+  if (-not $ok) { $script:fails++ }
+}
+
+# What a QA run must never touch: the real settings, start-with-Windows, the Start menu
+# shortcut, the Installed apps entry, and Windows' taskbar (shown or hidden, and whether
+# Glassbar holds its earlier setting).
+function Fingerprint {
+  $parts = @()
+  $real = Join-Path $env:APPDATA 'glassbar\glassbar.json'
+  $parts += if (Test-Path $real) { 'settings=' + (Get-FileHash $real).Hash } else { 'settings=none' }
+  $parts += 'held=' + (Test-Path (Join-Path $env:APPDATA 'glassbar\taskbar.txt'))
+  $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+  if ($run) { $parts += 'run=' + (($run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
+  $parts += 'link=' + (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Glassbar.lnk'))
+  $parts += 'uninstall=' + (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glassbar')
+  $tray = [QaWin]::FindWindow('Shell_TrayWnd', [NullString]::Value)
+  $parts += 'taskbar=' + ($tray -ne [IntPtr]::Zero -and [QaWin]::IsWindowVisible($tray))
+  $parts -join '|'
+}
+
+# Messages (WM_APP + n, as main.rs numbers them) and the dock's spot codes (ui::Spot).
+$M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
+        Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
+        Desktop = 0x8000 + 70; Flash = 0x8000 + 81 }
+$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Tray = 2000 }
+$Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
+$Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29 }
+
+function Post([IntPtr]$h, [int]$msg, [int64]$w = 0, [int64]$l = 0) {
+  [QaWin]::PostMessage($h, [uint32]$msg, [IntPtr]$w, [IntPtr]$l) | Out-Null
+}
+function Main-Post([int]$msg, [int64]$w = 0, [int64]$l = 0, [int]$wait = 300) {
+  Post $script:main $msg $w $l
+  Start-Sleep -Milliseconds $wait
+}
+
+function Log-Lines { @(Get-Content $log -ErrorAction SilentlyContinue) }
+function Mark { $script:mark = (Log-Lines).Count }
+# Log lines written since the last Mark.
+function Since { @(Log-Lines | Select-Object -Skip $script:mark) }
+function Logged([string]$pattern) { [bool](Since | Where-Object { $_ -match $pattern }) }
+
+function State {
+  Post $script:main $M.State
+  Start-Sleep -Milliseconds 250
+  $line = Log-Lines | Where-Object { $_ -match '^\s*\d+ state ' } | Select-Object -Last 1
+  if ($line) { ($line -replace '^\s*\d+ state ', '') | ConvertFrom-Json } else { $null }
+}
+function Item-Index($s, [string]$name) {
+  for ($i = 0; $i -lt $s.items.Count; $i++) { if ($s.items[$i].name -eq $name) { return $i } }
+  -1
+}
+function Item($s, [string]$name) { $s.items | Where-Object { $_.name -eq $name } | Select-Object -First 1 }
+
+$VK = @{ Enter = 0x0D; Esc = 0x1B; Back = 0x08; Down = 0x28; Up = 0x26 }
+function Key([string]$k) {
+  Post $script:launcher 0x0100 $VK[$k] 0
+  Start-Sleep -Milliseconds 250
+}
+function Type-Text([string]$s) {
+  foreach ($c in $s.ToCharArray()) { Post $script:launcher 0x0102 ([int]$c) 0; Start-Sleep -Milliseconds 40 }
+  Start-Sleep -Milliseconds 250
+}
+
+function Shot([IntPtr]$win, [string]$name) {
+  Start-Sleep -Milliseconds 400
+  $r = New-Object QaWin+RECT
+  [QaWin]::GetWindowRect($win, [ref]$r) | Out-Null
+  if ($r.R - $r.L -le 0 -or $r.B - $r.T -le 0) { return }
+  $bmp = New-Object System.Drawing.Bitmap ($r.R - $r.L), ($r.B - $r.T)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  # PrintWindow has no desktop behind the glass: a mid-tone wallpaper stands in for it.
+  $g.Clear([System.Drawing.Color]::FromArgb(255, 58, 74, 96))
+  $hdc = $g.GetHdc()
+  [QaWin]::PrintWindow($win, $hdc, 2) | Out-Null
+  $g.ReleaseHdc($hdc); $g.Dispose()
+  $bmp.Save((Join-Path $Out "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Dispose()
+}
+
+$standins = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+function Standin([string]$name, [string[]]$more = @()) {
+  # Start-Process joins its arguments with spaces and quotes nothing.
+  $p = Start-Process $Exe -ArgumentList (@('--standin', "`"$name`"") + $more) -PassThru
+  $standins.Add($p)
+  for ($i = 0; $i -lt 30; $i++) {
+    $h = [QaWin]::FindWindow('GlassbarStandin', $name)
+    if ($h -ne [IntPtr]::Zero) { Start-Sleep -Milliseconds 300; return $h }
+    Start-Sleep -Milliseconds 100
+  }
+  [IntPtr]::Zero
+}
+function Standin-Log([string]$name) { @(Get-Content (Join-Path $qaDir "standin-$name.log") -ErrorAction SilentlyContinue) }
+
+function Start-Qa {
+  $p = Start-Process $Exe -ArgumentList '--qa' -PassThru
+  for ($i = 0; $i -lt 50; $i++) {
+    $script:main = [QaWin]::FindWindow('GlassbarQA', [NullString]::Value)
+    if ($script:main -ne [IntPtr]::Zero) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  $script:bar = [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value)
+  $script:launcher = [QaWin]::FindWindow('GlassbarLauncherQA', [NullString]::Value)
+  $script:popup = [QaWin]::FindWindow('GlassbarPopupQA', [NullString]::Value)
+  $p
+}
+
+function Stop-All {
+  foreach ($s in $standins) { if (-not $s.HasExited) { $s.Kill() } }
+  $standins.Clear()
+  Get-Process glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | ForEach-Object { $_.Kill() }
+}
+
+# ---------------------------------------------------------------- start
+Stop-All
+$before = Fingerprint
+$script:interactive = [QaWin]::GetForegroundWindow() -ne [IntPtr]::Zero
+Remove-Item -Recurse -Force $qaDir -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $qaDir | Out-Null
+$app = Start-Qa
+Start-Sleep -Milliseconds 1500
+$first = Log-Lines | Where-Object { $_ -match 'first frame (\d+) ms' } | Select-Object -First 1
+$ms = if ($first -match 'first frame (\d+) ms') { [int]$Matches[1] } else { 99999 }
+Check 'S1 starts, first frame under 1 s' ($ms -lt 1000) "$ms ms"
+Check 'S2 the dock is up' ($script:bar -ne [IntPtr]::Zero -and [QaWin]::IsWindowVisible($script:bar))
+for ($i = 0; $i -lt 60 -and -not (Log-Lines | Where-Object { $_ -match 'start menu: \d+ apps' }); $i++) { Start-Sleep -Milliseconds 250 }
+$apps = (Log-Lines | Where-Object { $_ -match 'start menu: (\d+) apps' } | Select-Object -Last 1) -replace '.*start menu: (\d+) apps.*', '$1'
+Check 'S3 the Start menu is read' ([int]$apps -gt 0) "$apps apps"
+
+# ---------------------------------------------------------------- dock
+$notes = Standin 'Notes' @('--tray')
+$mail = Standin 'Mail' @('--aumid', 'Glassbar.QA.Mail')
+Start-Sleep -Milliseconds 500
+$s = State
+Check 'D1 open windows get buttons' ((Item $s 'Notes') -and (Item $s 'Mail')) (($s.items | ForEach-Object { $_.name }) -join ', ')
+$notes2 = Standin 'Notes 2'
+$s = State
+Check 'D2 windows of one program share a button; an app ID keeps its own' ((Item $s 'Notes').windows -eq 2 -and (Item $s 'Mail').windows -eq 1 -and -not (Item $s 'Notes 2')) "Notes $((Item $s 'Notes').windows), Mail $((Item $s 'Mail').windows)"
+Check 'D3 buttons have icons' (@($s.items | Where-Object { -not $_.icon }).Count -eq 0)
+Shot $script:bar 'dock'
+
+$ni = Item-Index $s 'Notes'
+Mark; Main-Post $M.Click $ni $Press.Left 700
+$s = State
+Check-Focus 'D4 a click brings the window forward' ((Logged 'action activate Notes') -and (Item $s 'Notes').active)
+$firstWin = (Since | Where-Object { $_ -match 'action activate Notes (\d)' } | Select-Object -Last 1) -replace '.*Notes (\d).*', '$1'
+Mark; Main-Post $M.Click $ni $Press.Left 700
+$nextWin = (Since | Where-Object { $_ -match 'action activate Notes (\d)' } | Select-Object -Last 1) -replace '.*Notes (\d).*', '$1'
+Check-Focus 'D5 a click on the window in front goes to its next window' ($firstWin -ne $nextWin -and $nextWin -ne '') "window $firstWin, then $nextWin"
+
+$mi = Item-Index (State) 'Mail'
+Mark; Main-Post $M.Click $mi $Press.Left 700
+Mark; Main-Post $M.Click $mi $Press.Left 700
+Check-Focus 'D6 a click on a single window in front minimizes it' ((Logged 'action minimize Mail') -and ((Standin-Log 'Mail') -contains 'minimized'))
+
+Post $mail $M.Flash
+Start-Sleep -Milliseconds 700
+$s = State
+Check 'D7 a window asking for attention flashes its button' ((Item $s 'Mail').flashing)
+Mark; Main-Post $M.WinNum ($mi + 1) 0 700
+$s = State
+Check-Focus 'D8 Win+number opens that button' ((Logged 'action activate Mail') -and -not (Item $s 'Mail').flashing)
+
+Mark; Main-Post $M.Click $mi $Press.Middle
+Check 'D9 middle click opens a new window' (Logged 'action launch')
+Mark; Main-Post $M.Click $mi $Press.CtrlShift
+Check 'D10 Ctrl+Shift+click runs as administrator' (Logged 'action launch-admin')
+
+# Previews: hover, then close one window from its preview.
+Main-Post $M.Hover $ni 0 600
+$s = State
+Check 'P-1 hovering shows each window''s preview' ($s.popup.previews.Count -eq 2) (($s.popup.previews) -join ', ')
+Shot $script:popup 'previews'
+$at = [array]::IndexOf(@($s.popup.previews), 'Notes 2')
+Mark; Main-Post $M.Popup $at 1 900
+$s = State
+Check 'P-2 a preview''s close button closes that window' ((Standin-Log 'Notes 2') -contains 'close' -and (Item $s 'Notes').windows -eq 1)
+Main-Post $M.Hover 9999 0
+
+# Menu, pinning, reordering.
+$s = State; $ni = Item-Index $s 'Notes'
+Main-Post $M.Click $ni $Press.Right
+$s = State
+$texts = @($s.menu | ForEach-Object { $_.text })
+Check 'M1 a button''s menu: new window, pin, close' (($texts -contains 'Notes') -and ($texts -contains 'Pin to dock') -and ($texts -contains 'Close window')) ($texts -join ' / ')
+Main-Post $M.Cmd $Cmd.Pin
+$s = State
+$pins = @((Get-Content $json -Raw | ConvertFrom-Json).pins)
+Check 'M2 pinning saves the pin' ((Item $s 'Notes').pinned -and $pins.Count -eq 1)
+$mi = Item-Index $s 'Mail'
+Main-Post $M.Click $mi $Press.Right
+Main-Post $M.Cmd $Cmd.Pin
+$s = State
+Check 'M3 pinned buttons come first, in pin order' ($s.items[0].name -eq 'Notes' -and $s.items[1].name -eq 'Mail' -and $s.items[1].pinned)
+Main-Post $M.Drag 0 1
+$s = State
+$pins = @((Get-Content $json -Raw | ConvertFrom-Json).pins | ForEach-Object { $_.name })
+Check 'M4 dragging reorders pins, and the order is saved' ($s.items[0].name -eq 'Mail' -and $pins[0] -eq 'Mail') ($pins -join ', ')
+
+# ---------------------------------------------------------------- tray
+$s = State
+$tip = @($s.tray | Where-Object { $_.tip -eq 'Notes tray' })
+Check 'T1 a program''s tray icon appears on the dock' ($tip.Count -eq 1)
+$shown = @($s.tray | Where-Object { $_.shown })
+$ti = [array]::IndexOf(@($shown | ForEach-Object { $_.tip }), 'Notes tray')
+if ($ti -ge 0) {
+  Mark; Main-Post $M.Click ($Spot.Tray + $ti) $Press.Left 700
+  Check 'T2 clicking a tray icon tells its program' (@(Standin-Log 'Notes' | Where-Object { $_ -match '^tray message' }).Count -gt 0) ((Standin-Log 'Notes') -join '; ')
+} else {
+  Main-Post $M.Click $Spot.Chevron $Press.Left 500
+  $s = State
+  Check 'T2 hidden tray icons are behind the arrow' ($s.popup.overflow -ge 1)
+}
+
+# ---------------------------------------------------------------- status and system buttons
+Mark; Main-Post $M.Click $Spot.Net $Press.Left
+Check 'B1 network, volume and battery open Quick Settings' (Logged 'action open ms-actioncenter:controlcenter')
+Mark; Main-Post $M.Click $Spot.Clock $Press.Left
+Check 'B2 the clock opens notifications and the calendar' (Logged 'action open ms-actioncenter:$')
+Mark; Main-Post $M.Wheel $Spot.Volume 120
+Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
+Mark; Main-Post $M.Click $Spot.TaskView $Press.Left
+Check 'B4 Task View' (Logged 'action keys \[91, 9\]')
+Mark; Main-Post $M.Click $Spot.Launcher $Press.Right
+Check 'B5 right click on the start button opens Windows'' quick link menu (Win+X)' (Logged 'action keys \[91, 88\]')
+Mark; Main-Post $M.Desktop
+Check 'B6 show desktop' (Logged 'action keys \[91, 68\]')
+
+# ---------------------------------------------------------------- launcher
+Main-Post $M.Win 0 0 600
+$s = State
+Check 'L1 the Windows key opens the launcher with every app' ($s.launcher.open -and ($s.launcher.sections -contains 'All apps') -and $s.launcher.rows.Count -gt 0)
+$fg = [QaWin]::GetForegroundWindow()
+Check-Focus 'L2 the search box has the keyboard' ($fg -eq $script:launcher)
+Shot $script:launcher 'launcher'
+Type-Text 'calc'
+$s = State
+Check 'L3 typing finds an app' ($s.launcher.rows[0].name -match 'Calculator' -and $s.launcher.rows[0].kind -eq 'App') "$($s.launcher.rows[0].name)"
+Shot $script:launcher 'launcher-search'
+Mark; Key Enter
+$s = State
+Check 'L4 Enter opens the top result and closes the launcher' ((Logged 'launcher run Calculator') -and (Logged 'action launch') -and -not $s.launcher.open)
+Main-Post $M.Win
+$s = State
+Check 'L5 apps opened lately come first' ($s.launcher.sections -contains 'Recent' -and $s.launcher.rows[0].name -match 'Calculator')
+Type-Text 'bluetooth'
+$s = State
+Check 'L6 Settings pages are found' (@($s.launcher.rows | Where-Object { $_.kind -eq 'Settings' }).Count -gt 0) "$($s.launcher.rows[0].name)"
+Key Back; Key Back
+Check 'L7 Backspace edits the search' ((State).launcher.query -eq 'bluetoo')
+Main-Post $M.Win; Main-Post $M.Win
+Type-Text '2+3*4'
+$s = State
+Check 'L8 sums are worked out' ($s.launcher.rows[0].kind -eq 'Copy result' -and $s.launcher.rows[0].name -match '14') "$($s.launcher.rows[0].name)"
+Mark; Key Enter
+Check 'L9 Enter copies the result' (Logged 'action copy 14')
+Main-Post $M.Win
+Type-Text 'zqxv report'
+$s = State
+$kinds = @($s.launcher.rows | ForEach-Object { $_.kind })
+Check 'L10 search can go on in Windows'' file search and the web' (($kinds -contains 'Files') -and ($kinds -contains 'Web')) ($kinds -join ', ')
+Main-Post $M.Win; Main-Post $M.Win
+Type-Text 'notepad'
+Main-Post $M.Row 0 1
+$s = State
+$texts = @($s.menu | ForEach-Object { $_.text })
+Check 'L11 an app''s menu offers pinning and administrator' (($texts -contains 'Pin to dock') -and ($texts -contains 'Run as administrator')) ($texts -join ' / ')
+Main-Post $M.Cmd $Cmd.Pin
+Key Esc
+$s = State
+Check 'L12 Esc closes the launcher; the pinned app is on the dock' (-not $s.launcher.open -and @($s.items | Where-Object { $_.pinned -and $_.name -match 'Notepad' }).Count -eq 1)
+
+# ---------------------------------------------------------------- settings
+Main-Post $M.Click $Spot.Clock $Press.Right
+$s = State
+$texts = @($s.menu | ForEach-Object { $_.text })
+Check 'C1 the dock''s menu: Task Manager, settings, Quit' (($texts -contains 'Task Manager') -and ($texts -contains 'Taskbar settings') -and ($texts -contains 'Quit Glassbar')) ($texts -join ' / ')
+Main-Post $M.Cmd $Cmd.AutoHide
+Main-Post $M.Click $Spot.Clock $Press.Right
+Main-Post $M.Cmd $Cmd.Google
+$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+Check 'C2 settings are saved' ($set.autoHide -eq $true -and $set.webSearch -match 'google')
+Main-Post $M.Click $Spot.Clock $Press.Right
+Main-Post $M.Cmd $Cmd.AutoHide
+Check 'C3 a setting turns back off' (-not (Get-Content $json -Raw | ConvertFrom-Json).settings.autoHide)
+
+# ---------------------------------------------------------------- closing windows
+$s = State; $ni = Item-Index $s 'Notes'
+Main-Post $M.Click $ni $Press.Right
+Main-Post $M.Cmd $Cmd.Close 900
+$s = State
+Check 'W1 Close window closes it; the pin stays' ((Standin-Log 'Notes') -contains 'close' -and (Item $s 'Notes').windows -eq 0 -and (Item $s 'Notes').pinned)
+Main-Post $M.Click (Item-Index $s 'Notes') $Press.Right
+Main-Post $M.Cmd $Cmd.Pin
+$s = State
+Check 'W2 unpinning a closed app removes its button' (-not (Item $s 'Notes'))
+
+# ---------------------------------------------------------------- performance
+Start-Sleep -Seconds 2
+$app.Refresh()
+$cpu0 = $app.TotalProcessorTime.TotalMilliseconds
+Start-Sleep -Seconds 5
+$app.Refresh()
+$idle = ($app.TotalProcessorTime.TotalMilliseconds - $cpu0) / 5000 * 100 / [Environment]::ProcessorCount
+$mb = [math]::Round($app.PrivateMemorySize64 / 1MB, 1)
+Check 'F1 private memory under 60 MB' ($mb -lt 60) "$mb MB"
+Check 'F2 idle CPU under 0.5 %' ($idle -lt 0.5) ("{0:N2} %" -f $idle)
+Check 'F3 threads' ($app.Threads.Count -le 16) "$($app.Threads.Count)"
+
+# ---------------------------------------------------------------- quitting
+Mark; Main-Post $M.Click $Spot.Clock $Press.Right
+Main-Post $M.Cmd $Cmd.Quit 0
+$quitOk = $app.WaitForExit(3000)
+Copy-Item $log (Join-Path $Out 'qa-run.log') -ErrorAction SilentlyContinue
+Check 'Q1 Quit closes Glassbar' $quitOk
+$clean = 0
+for ($i = 0; $i -lt 10; $i++) {
+  $p = Start-Qa
+  Start-Sleep -Milliseconds 600
+  Post $script:main 0x0010
+  if ($p.WaitForExit(3000) -and $p.ExitCode -eq 0) { $clean++ } elseif (-not $p.HasExited) { $p.Kill() }
+}
+Check 'Q2 starts and quits cleanly ten times' ($clean -eq 10) "$clean of 10"
+
+Stop-All
+Start-Sleep -Milliseconds 500
+$after = Fingerprint
+Check 'X1 nothing outside the QA folder changed' ($before -eq $after) $(if ($before -ne $after) { "before $before, after $after" } else { '' })
+
+$checked = $results.Count - $script:skips
+$summary = "$($checked - $script:fails) of $checked passed" + $(if ($script:skips) { ", $($script:skips) skipped" } else { '' })
+$results.Add($summary)
+$results | Set-Content (Join-Path $Out 'qa.txt')
+Write-Host $summary
+exit $(if ($script:fails -eq 0) { 0 } else { 1 })

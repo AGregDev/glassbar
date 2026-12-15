@@ -1,0 +1,37 @@
+# Glassbar: what it promises
+
+Glassbar replaces the Windows 11 taskbar with a floating glass dock, centred at the bottom of
+each screen. It does what the taskbar does, faster, and nothing else.
+
+## Promises
+
+- **Everything the taskbar does.** Pinned apps and open windows in one row, grouped by app;
+  previews on hover with a close button; jump-list recent files, Pin/Unpin, Run as
+  administrator, Open file location and Close in the right-click menu; Win+1…9; middle click or
+  Shift+click for a new window; drag to reorder; flashing buttons; the notification area with
+  hidden icons behind an arrow; network, volume (wheel to change), battery, clock and date;
+  Task View; Show desktop (Win+D); Task Manager.
+- **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
+  tools, sums, a command to run, or carry the search on in Windows' file search or the web.
+  Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
+- **Windows' own panels.** The network, volume and battery icons open Windows' Quick Settings;
+  the clock opens notifications and the calendar; settings links open Windows Settings. Glassbar
+  has no panels of its own.
+- **Small and quiet.** One native executable, no web engine, no background services, no
+  telemetry. Under 60 MB of memory, no CPU at rest.
+- **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
+  crashes (a guard process restores it).
+
+## On purpose, not in Glassbar
+
+- CPU, memory or uptime read-outs, phone links, widgets, weather, news.
+- Its own quick settings, volume or calendar panels: Windows' own open instead.
+- Themes and a settings window. The few settings are in the dock's right-click menu: hide
+  automatically, all displays, start with Windows, web search engine.
+
+## Not in 0.1 yet
+
+- Badges and progress bars on buttons (`ITaskbarList3`): apps send them to Explorer's hidden
+  taskbar, which Glassbar cannot read.
+- Apps' own jump-list tasks (only recent files are shown).
+- Dragging files onto a button to open them with that app.

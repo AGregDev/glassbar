@@ -1,0 +1,117 @@
+<#
+.SYNOPSIS
+  Checks the installed Glassbar on the real, unlocked desktop: what the QA run (qa.ps1) must
+  leave alone. Windows' taskbar is hidden while Glassbar runs and given back when it quits or
+  is killed; maximized windows stop above the dock; the notification area is Glassbar's; the
+  Windows key opens the launcher and Win+E still opens File Explorer. Glassbar is running again
+  at the end. Writes shots\desktop.txt. Exit code 0 = all pass.
+.EXAMPLE
+  powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1
+#>
+param(
+  [string]$Exe = "$env:LOCALAPPDATA\Programs\Glassbar\Glassbar.exe",
+  [string]$Out = (Join-Path $PSScriptRoot '..\shots')
+)
+$ErrorActionPreference = 'Stop'
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class DeskWin {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, ref RECT r, uint f);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+}
+'@
+New-Item -ItemType Directory -Force $Out | Out-Null
+$results = New-Object System.Collections.Generic.List[string]
+$script:fails = 0
+function Check([string]$name, $ok, [string]$detail = '') {
+  $ok = [bool]$ok
+  $mark = if ($ok) { 'PASS' } else { 'FAIL' }
+  $line = if ($detail) { "$mark  $name  ($detail)" } else { "$mark  $name" }
+  $results.Add($line); Write-Host $line
+  if (-not $ok) { $script:fails++ }
+}
+$null_ = [NullString]::Value
+function Win([string]$class) { [DeskWin]::FindWindow($class, $null_) }
+function Owner([IntPtr]$h) { $p = 0; [DeskWin]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null; $p }
+function Glassbar { Get-Process Glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } }
+# Explorer's taskbar, not Glassbar's own tray window of the same class.
+Add-Type -Namespace E -Name W -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string cls, string title);'
+function Explorer-Taskbar {
+  $ex = @(Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
+  $after = [IntPtr]::Zero
+  while ($true) {
+    $after = [E.W]::FindWindowEx([IntPtr]::Zero, $after, 'Shell_TrayWnd', $null_)
+    if ($after -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    if ($ex -contains (Owner $after)) { return $after }
+  }
+}
+function Wait-Until([scriptblock]$cond, [int]$ms = 4000) {
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  while ($t.ElapsedMilliseconds -lt $ms) { if (& $cond) { return $true }; Start-Sleep -Milliseconds 100 }
+  [bool](& $cond)
+}
+function Start-Glassbar {
+  if (-not (Glassbar)) { Start-Process $Exe | Out-Null }
+  Wait-Until { (Win 'GlassbarBar') -ne [IntPtr]::Zero } 6000 | Out-Null
+  Start-Sleep -Milliseconds 800
+}
+function Press([byte[]]$keys) {
+  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+  [array]::Reverse($keys)
+  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+}
+
+if (-not (Test-Path $Exe)) { Write-Host "FAIL  Glassbar is not installed ($Exe)"; exit 1 }
+if ([DeskWin]::GetForegroundWindow() -eq [IntPtr]::Zero) { Write-Host 'FAIL  nothing is in front: unlock the PC and run this from a window'; exit 1 }
+
+Start-Glassbar
+$tb = Explorer-Taskbar
+Check 'K1 Windows'' taskbar is hidden while Glassbar runs' ($tb -ne [IntPtr]::Zero -and -not [DeskWin]::IsWindowVisible($tb))
+$wa = New-Object DeskWin+RECT
+[DeskWin]::SystemParametersInfo(0x30, 0, [ref]$wa, 0) | Out-Null
+$screenH = [DeskWin]::GetSystemMetrics(1)
+Check 'K2 maximized windows stop above the dock' ($screenH - $wa.B -ge 56) "work area ends $($screenH - $wa.B) px above the bottom"
+$tray = Win 'Shell_TrayWnd'
+$gb = @(Glassbar | ForEach-Object { $_.Id })
+Check 'K3 programs'' tray icons come to Glassbar' ($gb -contains (Owner $tray))
+
+# The Windows key, as a person presses it (not marked as Glassbar's own input).
+Press @(0x5B)
+$open = Wait-Until { [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')) } 1500
+$focus = [DeskWin]::GetForegroundWindow() -eq (Win 'GlassbarLauncher')
+Check 'K4 the Windows key opens the launcher, ready to type' ($open -and $focus)
+Press @(0x1B)
+Check 'K5 Esc closes it' (Wait-Until { -not [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')) } 1500)
+$before = @(Get-Process explorer | ForEach-Object { $_.MainWindowHandle })
+$cab = @((New-Object -ComObject Shell.Application).Windows()).Count
+Press @(0x5B, 0x45)
+$more = Wait-Until { @((New-Object -ComObject Shell.Application).Windows()).Count -gt $cab } 5000
+Check 'K6 Win+E still opens File Explorer' $more
+if ($more) { @((New-Object -ComObject Shell.Application).Windows()) | Select-Object -Last 1 | ForEach-Object { $_.Quit() } }
+
+# Killed: the guard gives the taskbar back.
+# Only the dock's process: the guard (the same exe) must live on.
+Stop-Process -Id (Owner (Win 'Glassbar')) -Force
+Check 'K7 killed, the taskbar comes back (the guard)' (Wait-Until { [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000)
+Start-Glassbar
+Check 'K8 started again, the taskbar is hidden again' (-not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
+
+# Quit from its own message: the taskbar comes back, then Glassbar is started again.
+[DeskWin]::PostMessage((Win 'Glassbar'), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+Check 'K9 quitting gives the taskbar back' (Wait-Until { -not (Glassbar) -and [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000)
+Check 'K10 and nothing is held back' (-not (Test-Path (Join-Path $env:APPDATA 'glassbar\taskbar.txt')))
+Start-Glassbar
+Check 'K11 Glassbar is running again' ([bool](Glassbar))
+
+$summary = "$($results.Count - $script:fails) of $($results.Count) passed"
+$results.Add($summary)
+$results | Set-Content (Join-Path $Out 'desktop.txt')
+Write-Host $summary
+exit $(if ($script:fails -eq 0) { 0 } else { 1 })

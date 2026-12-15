@@ -1,0 +1,87 @@
+# Glassbar: notes for coding agents
+
+Read PRODUCT.md first: what Glassbar promises and what is left out on purpose. QA.md lists
+the checks a release must pass.
+
+Glassbar is one native Rust executable with no web engine, built the way Sofa is
+(github.com/AGregDev/sofa): Direct2D, DirectWrite and WIC drawn into DirectComposition swap
+chains, on windows with the system's acrylic blur behind them.
+
+## Commands
+
+```powershell
+$env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
+cargo build --release                       # target\release\glassbar.exe
+cargo test                                  # grouping, search, tray parsing, store, icons
+cargo clippy --all-targets                  # must stay at zero warnings
+powershell -NoProfile -ExecutionPolicy Bypass -File qa\qa.ps1        # automated QA, exit 0 = pass
+powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed build, real desktop
+```
+
+`glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
+`--restore` (gives Windows' taskbar back), and the internal `--guard <pid>`, `--scan <cache>`
+and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA). Named
+`Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
+
+## Layout
+
+| Path | What it does |
+| --- | --- |
+| `app/src/main.rs` | windows, message loop, routing, timers, single instance, app bars, modes (setup, uninstall, guard, scan, stand-in), QA messages, log |
+| `app/src/ui.rs` | state and behaviour: buttons, clicks, menus, pop-ups, launcher, settings, `state()` for QA |
+| `app/src/view.rs` | all drawing: dock, launcher, pop-ups, DWM thumbnails |
+| `app/src/gfx.rs` | Direct2D on DirectComposition swap chains, DirectWrite (Figtree), WIC decode thread, icons |
+| `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), rounded corners, screens |
+| `app/src/tasks.rs` | open windows (Alt-Tab rules, cloaking, app IDs), activate, minimize, close |
+| `app/src/apps.rs` | pins, Start menu entries, which window belongs to which app, launching, the `icons` thread |
+| `app/src/search.rs` | the launcher's search: apps, Settings pages, tools, sums, run, files, web |
+| `app/src/tray.rs` | the notification area: a `Shell_TrayWnd` window receiving `Shell_NotifyIcon`, forwarded to Explorer |
+| `app/src/taskbar.rs` | hides Windows' taskbar and gives it back; the guard |
+| `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Ctrl+Esc |
+| `app/src/status.rs` | network, volume, battery, clock; Quick Settings and notifications |
+| `app/src/platform.rs` | focus, shell execute, shortcuts, synthetic keys, clipboard, power |
+| `app/src/install.rs` | install, start with Windows, Start menu shortcut, Installed apps entry, uninstall |
+| `app/src/store.rs` | `%APPDATA%\glassbar\glassbar.json` |
+| `app/src/startmenu.rs` | Start menu enumeration and icons; runs only in the `--scan` child |
+| `qa/qa.ps1`, `qa/desktop.ps1` | the automated QA run and the desktop checks |
+
+## Rules that keep Glassbar working
+
+- **QA mode (`--qa`) never touches the real world.** It uses `%TEMP%\glassbar-qa`, its own
+  classes (`GlassbarQA`, `GlassbarBarQA`, …, its tray host is `GlassbarQATray`) and mutex; no
+  app bar, no hiding the taskbar, no keyboard hook, no topmost tray takeover, no guard; launching,
+  power, opening panels and synthetic keys only log `action …`. It lists only stand-in windows.
+  Add the same guard to anything new with side effects. Check X1 compares the real settings,
+  Run key, shortcut, Installed apps entry and the taskbar before and after.
+- **Always give the taskbar back.** `taskbar::hide` writes the earlier state to
+  `taskbar.txt` before changing anything; `restore` runs on quit, `--restore`, uninstall and
+  from the guard. Never hide Explorer's windows any other way.
+- **The tray is borrowed, not taken.** Every `Shell_NotifyIcon` message is also forwarded to
+  Explorer's tray, so quitting loses nothing.
+- **Draw only when something changed** (`dirty` flags, `WM_DRAW` posted once). No timers that
+  redraw.
+- **Win32 calls inside an action can send messages back.** `with_app` holds the app; messages
+  that arrive while it is borrowed are posted again (ours) or get the default. Never hold the app
+  across a call that pumps messages without that guard.
+- **Synthetic input** carries `platform::GLASSBAR_MARK`, so the keyboard hook lets it through.
+- **Unsafe code** only for system calls, each block with a `// SAFETY:` comment.
+
+## Design rules
+
+Dark glass, one accent (amber) for state only (a button asking for attention). Lucide-style
+1.5 px line icons. Plain copy, no exclamation marks, no emoji, no glows, no uppercase tracked
+labels. Sizes are in `ui::size` (device-independent pixels, scaled per screen).
+
+## Toolchain (Windows, no Visual Studio)
+
+- Rust stable, GNU host, plus WinLibs MinGW-w64 (`windres`) in `C:\tools\winlibs\mingw64\bin`.
+- Builds go to `CARGO_TARGET_DIR=%LOCALAPPDATA%\glassbar-build\target`.
+
+## Releasing
+
+1. Bump `version` in `app/Cargo.toml`.
+2. Clippy (no warnings), `cargo test`, `qa\qa.ps1` (all pass); record results in QA.md.
+3. `cargo build --release`, copy `glassbar.exe` to `dist\Glassbar-Setup-<version>.exe`, run it
+   to install, then `qa\desktop.ps1` (all pass).
+4. `gh release create v<version> "dist\Glassbar-Setup-<version>.exe"`.

@@ -1,0 +1,1322 @@
+//! Glassbar: a fast glass dock that replaces the Windows taskbar.
+//!
+//! One executable, several modes: the dock itself; `Glassbar-Setup-*.exe` (any name with
+//! "setup") installs; `--uninstall`, `--restore` (gives Windows' taskbar back), `--guard <pid>`
+//! (gives it back if the dock ends without doing so), `--scan <cache>` (the Start menu, in a
+//! child process), and for QA runs `--qa` and `--standin <name>` (a made-up program window).
+
+#![windows_subsystem = "windows"]
+
+mod apps;
+mod draw;
+mod gfx;
+mod glass;
+mod icons;
+mod install;
+mod platform;
+mod search;
+mod startmenu;
+mod status;
+mod store;
+mod taskbar;
+mod tasks;
+mod tray;
+mod ui;
+mod view;
+mod winkey;
+
+use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::{HBRUSH, ValidateRect};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+pub const MAIN_CLASS: PCWSTR = w!("Glassbar");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// Messages Glassbar posts itself (WM_APP + n).
+const WM_REFRESH: u32 = 0x8000 + 20;
+const WM_DRAW: u32 = 0x8000 + 21;
+const WM_ICONS: u32 = 0x8000 + 22;
+const WM_TRAY: u32 = 0x8000 + 23;
+pub const WM_SCREENS: u32 = 0x8000 + 24;
+const WM_SCANNED: u32 = 0x8000 + 25;
+const WM_TASKBAR_SHOWN: u32 = 0x8000 + 26;
+const WM_APPBAR: u32 = 0x8000 + 27;
+const WM_SECOND: u32 = 0x8000 + 28;
+// QA only.
+const WM_QA_WIN: u32 = 0x8000 + 60;
+const WM_QA_CLICK: u32 = 0x8000 + 61;
+const WM_QA_HOVER: u32 = 0x8000 + 62;
+const WM_QA_CMD: u32 = 0x8000 + 63;
+const WM_QA_DRAG: u32 = 0x8000 + 64;
+const WM_QA_POPUP: u32 = 0x8000 + 65;
+const WM_QA_STATE: u32 = 0x8000 + 66;
+const WM_QA_WHEEL: u32 = 0x8000 + 67;
+const WM_QA_ROW: u32 = 0x8000 + 68;
+const WM_QA_WINNUM: u32 = 0x8000 + 69;
+const WM_QA_DESKTOP: u32 = 0x8000 + 70;
+/// Stand-in programs: their tray icon's callback, and "flash now".
+const WM_STANDIN_TRAY: u32 = 0x8000 + 80;
+const WM_STANDIN_FLASH: u32 = 0x8000 + 81;
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+const T_REFRESH: usize = 1;
+const T_STATUS: usize = 2;
+const T_HOVER: usize = 3;
+const T_LEAVE: usize = 4;
+const T_AUTOHIDE: usize = 5;
+const T_TRIM: usize = 6;
+const T_RAISE: usize = 7;
+
+static QA: OnceLock<bool> = OnceLock::new();
+static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+static START: OnceLock<std::time::Instant> = OnceLock::new();
+static MAIN: AtomicIsize = AtomicIsize::new(0);
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static DRAW_PENDING: Cell<bool> = const { Cell::new(false) };
+    static SCANNING: Cell<bool> = const { Cell::new(false) };
+    static SCANNED_AT: Cell<f64> = const { Cell::new(-1e9) };
+    static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+    static FIRST_FRAME: Cell<bool> = const { Cell::new(false) };
+}
+
+pub fn qa() -> bool {
+    QA.get().copied().unwrap_or(false)
+}
+
+/// Milliseconds since Glassbar started.
+pub fn now() -> f64 {
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// A diagnostic log, only with `--log` (`%TEMP%\glassbar.log`) or in a QA run.
+pub fn log(line: &str) {
+    if let Ok(mut g) = LOG.lock()
+        && let Some(f) = g.as_mut()
+    {
+        let _ = writeln!(f, "{:>9.0} {line}", now());
+    }
+}
+
+pub fn post(hwnd: isize, msg: u32, w: usize) {
+    if hwnd != 0 {
+        // SAFETY: posting to a window; a closed one just drops it.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(w), LPARAM(0));
+        }
+    }
+}
+
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+fn set_timer(hwnd: HWND, id: usize, ms: u32) {
+    // SAFETY: a timer on our own window.
+    unsafe {
+        SetTimer(Some(hwnd), id, ms, None);
+    }
+}
+
+fn kill_timer(hwnd: HWND, id: usize) {
+    // SAFETY: a timer on our own window.
+    unsafe {
+        let _ = KillTimer(Some(hwnd), id);
+    }
+}
+
+pub fn start_leave_timer(main: HWND) {
+    set_timer(main, T_LEAVE, 120);
+}
+
+pub fn trim_soon(main: HWND) {
+    set_timer(main, T_TRIM, 4000);
+}
+
+/// Reads the Start menu again (in the `--scan` child) when the last read is over ten
+/// minutes old.
+pub fn refresh_scan(app: &App) {
+    if SCANNING.get() || now() - SCANNED_AT.get() < 600_000.0 || (app.qa && std::env::args().any(|a| a == "--no-scan")) {
+        return;
+    }
+    SCANNING.set(true);
+    let cache = app.cache.clone();
+    let main = app.main.0 as isize;
+    let _ = std::thread::Builder::new().name("scan".into()).spawn(move || {
+        use std::os::windows::process::CommandExt;
+        let exe = std::env::current_exe().unwrap_or_default();
+        let _ = std::process::Command::new(exe).arg("--scan").arg(&cache).creation_flags(0x0800_0000).status();
+        post(main, WM_SCANNED, 0);
+    });
+}
+
+fn request_draw(app: &App) {
+    let dirty = app.bars.iter().any(|b| b.dirty) || (app.launcher.open && app.launcher.dirty) || (app.popup.kind.is_some() && app.popup.dirty);
+    if dirty && !DRAW_PENDING.get() {
+        DRAW_PENDING.set(true);
+        post(app.main.0 as isize, WM_DRAW, 0);
+    }
+}
+
+// ---------- Drawing ----------
+
+fn draw_all(app: &mut App) {
+    let t = now();
+    for i in 0..app.bars.len() {
+        if !app.bars[i].dirty {
+            continue;
+        }
+        app.bars[i].dirty = false;
+        let (w, h) = view::layout_bar(app, i);
+        if (w, h) != (app.bars[i].w, app.bars[i].h) {
+            let b = &mut app.bars[i];
+            b.w = w;
+            b.h = h;
+            let a = b.screen.area;
+            b.x = a.left + (a.right - a.left - w) / 2;
+            b.y = if app.qa { a.top + (a.bottom - a.top) * 3 / 5 } else { a.bottom - (size::GAP * b.screen.scale) as i32 - h };
+            app.place_bar(i);
+            app.bars[i].dirty = false;
+        }
+        let (w, h) = (app.bars[i].w as u32, app.bars[i].h as u32);
+        if app.bars[i].surface.is_none() {
+            app.bars[i].surface = app.gfx.surface(app.bars[i].hwnd, w, h).ok();
+        }
+        let Some(mut s) = app.bars[i].surface.take() else { continue };
+        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+            view::draw_bar(app, i);
+            if let Err(e) = app.gfx.end(&mut s) {
+                log(&format!("draw bar: {e}"));
+            }
+        }
+        app.bars[i].surface = Some(s);
+        app.frames += 1;
+        if !FIRST_FRAME.get() {
+            FIRST_FRAME.set(true);
+            log(&format!("first frame {:.0} ms", now()));
+        }
+    }
+    if app.launcher.open && app.launcher.dirty {
+        app.launcher.dirty = false;
+        let (w, h) = (app.launcher.w as u32, app.launcher.h as u32);
+        if app.launcher.surface.is_none() {
+            app.launcher.surface = app.gfx.surface(app.launcher.hwnd, w, h).ok();
+        }
+        if let Some(mut s) = app.launcher.surface.take() {
+            if app.gfx.begin(&mut s, w, h, t).is_ok() {
+                view::draw_launcher(app);
+                let _ = app.gfx.end(&mut s);
+            }
+            app.launcher.surface = Some(s);
+        }
+    }
+    if app.popup.kind.is_some() && app.popup.dirty {
+        app.popup.dirty = false;
+        let (w, h) = (app.popup.w as u32, app.popup.h as u32);
+        if app.popup.surface.is_none() {
+            app.popup.surface = app.gfx.surface(app.popup.hwnd, w, h).ok();
+        }
+        if let Some(mut s) = app.popup.surface.take() {
+            if app.gfx.begin(&mut s, w, h, t).is_ok() {
+                view::draw_popup(app);
+                let _ = app.gfx.end(&mut s);
+            }
+            app.popup.surface = Some(s);
+        }
+    }
+}
+
+// ---------- Windows ----------
+
+struct Classes {
+    main: PCWSTR,
+    bar: PCWSTR,
+    launcher: PCWSTR,
+    popup: PCWSTR,
+    edge: PCWSTR,
+    tray: PCWSTR,
+}
+
+fn classes(qa: bool) -> Classes {
+    if qa {
+        Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), tray: w!("GlassbarQATray") }
+    } else {
+        Classes { main: MAIN_CLASS, bar: w!("GlassbarBar"), launcher: w!("GlassbarLauncher"), popup: w!("GlassbarPopup"), edge: w!("GlassbarEdge"), tray: w!("Shell_TrayWnd") }
+    }
+}
+
+fn register(class: PCWSTR, proc_: WNDPROC, dbl: bool) {
+    // SAFETY: registers a window class with a static name and our procedure.
+    unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            style: if dbl { CS_DBLCLKS } else { WNDCLASS_STYLES(0) },
+            lpfnWndProc: proc_,
+            hInstance: inst.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hbrBackground: HBRUSH::default(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+    }
+}
+
+fn create(class: PCWSTR, ex: WINDOW_EX_STYLE, title: PCWSTR) -> HWND {
+    // SAFETY: creates a top-level window of a class registered above.
+    unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        CreateWindowExW(ex, class, title, WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None).unwrap_or_default()
+    }
+}
+
+fn glass_ex(activate: bool) -> WINDOW_EX_STYLE {
+    WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP | if activate { WINDOW_EX_STYLE(0) } else { WS_EX_NOACTIVATE }
+}
+
+/// The docks: one per screen (or the main one only), with their app bar space and, for
+/// auto-hide, the strip along the bottom edge that brings them out.
+fn make_bars(app: &mut App) {
+    for b in app.bars.drain(..) {
+        if b.appbar {
+            appbar(b.hwnd, None);
+        }
+        // SAFETY: destroys our own windows.
+        unsafe {
+            let _ = DestroyWindow(b.hwnd);
+            if let Some(e) = b.edge {
+                let _ = DestroyWindow(e);
+            }
+        }
+    }
+    let c = classes(app.qa);
+    let auto = app.store.flag("autoHide") && !app.qa;
+    let mut screens = glass::screens();
+    if app.qa || !app.store.flag("allDisplays") {
+        screens.truncate(1);
+    }
+    for screen in screens {
+        let hwnd = create(c.bar, glass_ex(false), w!("Glassbar"));
+        view::glass(hwnd, false);
+        let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
+        let a = screen.area;
+        let edge = if auto {
+            let e = create(c.edge, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!(""));
+            // SAFETY: our own layered window: almost transparent, but still under the pointer.
+            unsafe {
+                let _ = SetLayeredWindowAttributes(e, COLORREF(0), 1, LWA_ALPHA);
+                let _ = SetWindowPos(e, Some(HWND_TOPMOST), a.left, a.bottom - 2, a.right - a.left, 2, SWP_NOACTIVATE);
+            }
+            Some(e)
+        } else {
+            None
+        };
+        let appbar_on = !app.qa && !auto;
+        if appbar_on {
+            appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
+        }
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true });
+    }
+    app.check_covered();
+}
+
+/// Registers a dock as an app bar keeping `rc` (the bottom strip) free of maximized windows,
+/// or removes it (`None`).
+fn appbar(hwnd: HWND, rc: Option<RECT>) {
+    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: WM_APPBAR, uEdge: ABE_BOTTOM, ..Default::default() };
+    // SAFETY: a struct of the size it is given, for our own window.
+    unsafe {
+        match rc {
+            None => {
+                SHAppBarMessage(ABM_REMOVE, &mut d);
+            }
+            Some(rc) => {
+                SHAppBarMessage(ABM_NEW, &mut d);
+                let h = rc.bottom - rc.top;
+                d.rc = rc;
+                SHAppBarMessage(ABM_QUERYPOS, &mut d);
+                d.rc.top = d.rc.bottom - h;
+                SHAppBarMessage(ABM_SETPOS, &mut d);
+            }
+        }
+    }
+}
+
+// ---------- Window procedure ----------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Main,
+    Bar(usize),
+    Launcher,
+    Popup,
+    Edge(usize),
+}
+
+fn role(app: &App, hwnd: HWND) -> Option<Role> {
+    if hwnd == app.main {
+        return Some(Role::Main);
+    }
+    if hwnd == app.launcher.hwnd {
+        return Some(Role::Launcher);
+    }
+    if hwnd == app.popup.hwnd {
+        return Some(Role::Popup);
+    }
+    if let Some(i) = app.bars.iter().position(|b| b.hwnd == hwnd) {
+        return Some(Role::Bar(i));
+    }
+    app.bars.iter().position(|b| b.edge == Some(hwnd)).map(Role::Edge)
+}
+
+fn xy(l: LPARAM) -> (i32, i32) {
+    ((l.0 & 0xffff) as i16 as i32, ((l.0 >> 16) & 0xffff) as i16 as i32)
+}
+
+fn keys_held() -> (bool, bool) {
+    // SAFETY: plain reads of key state.
+    unsafe { (GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0) }
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+    // SAFETY: a struct of the size it is given, for our own window.
+    unsafe {
+        let _ = TrackMouseEvent(&mut t);
+    }
+}
+
+fn log_state(app: &App) {
+    log(&format!("state {}", app.state()));
+}
+
+fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    let shellhook = SHELLHOOK.get();
+    let created = TASKBAR_CREATED.get();
+    with_app(|app| {
+        let r = match role(app, hwnd)? {
+            Role::Main => main_message(app, msg, w, l, shellhook, created),
+            Role::Bar(i) => bar_message(app, i, hwnd, msg, w, l),
+            Role::Launcher => launcher_message(app, msg, w, l),
+            Role::Popup => popup_message(app, hwnd, msg, w, l),
+            Role::Edge(i) => {
+                if msg == WM_MOUSEMOVE {
+                    app.bring_out(i);
+                    set_timer(app.main, T_AUTOHIDE, 250);
+                }
+                None
+            }
+        };
+        if app.quit {
+            // SAFETY: ends the message loop.
+            unsafe { PostQuitMessage(0) };
+        }
+        request_draw(app);
+        r
+    })
+    .flatten()
+}
+
+fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, created: u32) -> Option<LRESULT> {
+    if msg == shellhook && shellhook != 0 {
+        match w.0 as u32 {
+            0x8006 => {
+                app.tracker.flash(l.0);
+                app.dirty_bars();
+            }
+            // Created, destroyed, activated, title changed, ...: read the windows again soon.
+            _ => set_timer(app.main, T_REFRESH, 30),
+        }
+        return Some(LRESULT(0));
+    }
+    if msg == created && created != 0 {
+        // Explorer started again (or a program said so): take the tray back if it is a new
+        // Explorer, and hide its taskbar again.
+        if !app.qa && tray::explorer_tray() != 0 {
+            let before = EXPLORER.with(Cell::get);
+            let now_tray = tray::explorer_tray();
+            if now_tray != before {
+                EXPLORER.with(|c| c.set(now_tray));
+                log("explorer restarted");
+                taskbar::hide(&app.data);
+                tray::explorer_restarted();
+                tray::announce();
+                make_bars(app);
+            }
+        }
+        return Some(LRESULT(0));
+    }
+    match msg {
+        WM_TIMER => {
+            match w.0 {
+                T_REFRESH => {
+                    kill_timer(app.main, T_REFRESH);
+                    app.windows_changed();
+                }
+                T_STATUS => app.status_tick(),
+                T_HOVER => {
+                    kill_timer(app.main, T_HOVER);
+                    if let Some((bar, spot)) = app.hover {
+                        app.hover_popup(bar, spot);
+                    }
+                }
+                T_LEAVE => {
+                    if app.popup.kind.is_none() {
+                        kill_timer(app.main, T_LEAVE);
+                    } else if !app.qa && app.pointer_left() {
+                        app.hide_popup();
+                        kill_timer(app.main, T_LEAVE);
+                    }
+                }
+                T_AUTOHIDE => {
+                    if !app.put_away_check() {
+                        kill_timer(app.main, T_AUTOHIDE);
+                    }
+                }
+                T_TRIM => {
+                    kill_timer(app.main, T_TRIM);
+                    if !app.launcher.open {
+                        platform::trim_working_set();
+                    }
+                }
+                T_RAISE => tray::raise(),
+                _ => {}
+            }
+            Some(LRESULT(0))
+        }
+        WM_REFRESH => {
+            set_timer(app.main, T_REFRESH, 30);
+            Some(LRESULT(0))
+        }
+        WM_DRAW => {
+            DRAW_PENDING.set(false);
+            draw_all(app);
+            Some(LRESULT(0))
+        }
+        gfx::WM_IMAGE => {
+            if app.gfx.take_decoded() {
+                app.dirty_bars();
+                app.launcher.dirty = true;
+                app.popup.dirty = true;
+            }
+            Some(LRESULT(0))
+        }
+        WM_ICONS => {
+            app.icons_ready();
+            Some(LRESULT(0))
+        }
+        WM_TRAY => {
+            app.tray_changed();
+            Some(LRESULT(0))
+        }
+        WM_SCREENS => {
+            make_bars(app);
+            Some(LRESULT(0))
+        }
+        WM_DISPLAYCHANGE => {
+            post(app.main.0 as isize, WM_SCREENS, 0);
+            Some(LRESULT(0))
+        }
+        WM_SETTINGCHANGE => {
+            // The screens' layout or scale changed (not just the work area, which our own app
+            // bars change).
+            let now: Vec<(isize, RECT, u32)> = glass::screens().iter().map(|s| (s.handle, s.area, (s.scale * 100.0) as u32)).collect();
+            let had: Vec<(isize, RECT, u32)> = app.bars.iter().map(|b| (b.screen.handle, b.screen.area, (b.screen.scale * 100.0) as u32)).collect();
+            let wanted = if app.qa || !app.store.flag("allDisplays") { now.into_iter().take(1).collect::<Vec<_>>() } else { now };
+            if wanted != had {
+                post(app.main.0 as isize, WM_SCREENS, 0);
+            }
+            app.status_tick();
+            None
+        }
+        WM_SCANNED => {
+            SCANNING.set(false);
+            SCANNED_AT.set(now());
+            app.entries = apps::load_entries(&app.cache);
+            log(&format!("start menu: {} apps", app.entries.len()));
+            app.rebuild();
+            app.dirty_bars();
+            if app.launcher.open {
+                app.search();
+            }
+            Some(LRESULT(0))
+        }
+        WM_TASKBAR_SHOWN => {
+            if !app.qa {
+                taskbar::hide_again();
+            }
+            Some(LRESULT(0))
+        }
+        winkey::WM_WINKEY | WM_QA_WIN | WM_SECOND => {
+            app.toggle_launcher(None);
+            qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        winkey::WM_WINNUM | WM_QA_WINNUM => {
+            let n = w.0.saturating_sub(1);
+            if n < app.items.len() {
+                app.hide_popup();
+                if app.launcher.open {
+                    app.close_launcher();
+                }
+                app.activate_item(n);
+            }
+            qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        WM_POWERBROADCAST => {
+            app.status_tick();
+            None
+        }
+        WM_CLOSE | WM_ENDSESSION => {
+            app.quit = true;
+            Some(LRESULT(0))
+        }
+        // QA: what a person would do, by message.
+        WM_QA_CLICK => {
+            let spot = Spot::from_code(w.0)?;
+            let bar = 0;
+            let press = match l.0 {
+                2 => tray::Press::Right,
+                4 => tray::Press::Double,
+                _ => tray::Press::Left,
+            };
+            app.click(bar, spot, press, l.0 == 1, l.0 == 3 || l.0 == 5, l.0 == 5);
+            Some(LRESULT(0))
+        }
+        WM_QA_HOVER => {
+            if let Some(spot) = Spot::from_code(w.0) {
+                app.hover = Some((0, spot));
+                app.hover_popup(0, spot);
+            } else {
+                app.hover = None;
+                app.hide_popup();
+            }
+            app.dirty_bars();
+            Some(LRESULT(0))
+        }
+        WM_QA_CMD => {
+            app.run_command(w.0 as u32);
+            Some(LRESULT(0))
+        }
+        WM_QA_DRAG => {
+            let (from, to) = (w.0, l.0 as usize);
+            if let (Some(f), Some(t)) = (app.items.get(from).and_then(|i| i.pin), app.items.get(to).and_then(|i| i.pin)) {
+                app.drag = Some(f);
+                app.move_pin(f, t);
+                app.drag = None;
+                app.save_pins();
+            }
+            Some(LRESULT(0))
+        }
+        WM_QA_POPUP => {
+            let spot = match l.0 {
+                1 => ui::PopupSpot::Close(w.0),
+                2 => ui::PopupSpot::Tray(w.0),
+                _ => ui::PopupSpot::Window(w.0),
+            };
+            app.popup_click(spot, tray::Press::Left);
+            Some(LRESULT(0))
+        }
+        WM_QA_WHEEL => {
+            if let Some(spot) = Spot::from_code(w.0) {
+                app.wheel(spot, l.0 as i32);
+            }
+            Some(LRESULT(0))
+        }
+        WM_QA_ROW => {
+            match l.0 {
+                1 => {
+                    app.launcher_menu(w.0, 0, 0);
+                }
+                _ => app.run_row(w.0, false),
+            }
+            Some(LRESULT(0))
+        }
+        WM_QA_DESKTOP => {
+            app.show_desktop();
+            Some(LRESULT(0))
+        }
+        WM_QA_STATE => {
+            log_state(app);
+            Some(LRESULT(0))
+        }
+        _ => None,
+    }
+}
+
+thread_local! {
+    static EXPLORER: Cell<isize> = const { Cell::new(0) };
+}
+
+fn qa_state(app: &App, _msg: u32) {
+    let _ = app;
+}
+
+fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    let (x, y) = xy(l);
+    let s = app.scale(i);
+    match msg {
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            let spot = app.spot_at(i, x as f32, y as f32);
+            if let Some((pb, Spot::Item(n), px)) = app.press
+                && pb == i
+                && app.drag.is_none()
+                && (x - px).abs() as f32 > 6.0 * s
+                && let Some(p) = app.items.get(n).and_then(|it| it.pin)
+            {
+                app.drag = Some(p);
+                app.hide_popup();
+            }
+            if let Some(d) = app.drag {
+                if let Some(to) = app.pin_slot_at(i, x as f32)
+                    && to != d
+                {
+                    app.move_pin(d, to);
+                    app.drag = Some(to);
+                }
+                app.dirty_bars();
+                return Some(LRESULT(0));
+            }
+            let now_on = spot.map(|sp| (i, sp));
+            if now_on != app.hover {
+                app.hover = now_on;
+                app.dirty_bars();
+                match spot {
+                    // Moving along the dock with previews up: follow at once.
+                    Some(sp @ Spot::Item(_)) if matches!(app.popup.kind, Some(PopupKind::Previews { .. } | PopupKind::Label(_))) => app.hover_popup(i, sp),
+                    Some(_) => {
+                        if !matches!(app.popup.kind, Some(PopupKind::Overflow)) {
+                            app.hide_popup();
+                        }
+                        set_timer(app.main, T_HOVER, 400);
+                    }
+                    None => kill_timer(app.main, T_HOVER),
+                }
+            }
+            if app.store.flag("autoHide") {
+                set_timer(app.main, T_AUTOHIDE, 250);
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSELEAVE => {
+            if app.press.is_none() {
+                app.hover = None;
+                kill_timer(app.main, T_HOVER);
+                app.dirty_bars();
+            }
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONDOWN => {
+            if let Some(spot) = app.spot_at(i, x as f32, y as f32) {
+                app.press = Some((i, spot, x));
+                // SAFETY: captures the pointer for our own window until the button is let go.
+                unsafe { SetCapture(hwnd) };
+                app.dirty_bars();
+            }
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONUP => {
+            // SAFETY: lets go of the capture taken on the press.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            let pressed = app.press.take();
+            if app.drag.take().is_some() {
+                app.save_pins();
+                app.dirty_bars();
+                return Some(LRESULT(0));
+            }
+            if let Some((_, spot, _)) = pressed
+                && app.spot_at(i, x as f32, y as f32) == Some(spot)
+            {
+                let (shift, ctrl) = keys_held();
+                app.click(i, spot, tray::Press::Left, false, shift, ctrl);
+            }
+            app.dirty_bars();
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONDBLCLK => {
+            if let Some(spot @ Spot::Tray(_)) = app.spot_at(i, x as f32, y as f32) {
+                app.click(i, spot, tray::Press::Double, false, false, false);
+            } else {
+                return bar_message(app, i, hwnd, WM_LBUTTONDOWN, w, l);
+            }
+            Some(LRESULT(0))
+        }
+        WM_RBUTTONUP => {
+            match app.spot_at(i, x as f32, y as f32) {
+                Some(spot) => app.click(i, spot, tray::Press::Right, false, false, false),
+                None => app.click(i, Spot::TaskView, tray::Press::Right, false, false, false),
+            }
+            Some(LRESULT(0))
+        }
+        WM_MBUTTONUP => {
+            if let Some(spot) = app.spot_at(i, x as f32, y as f32) {
+                app.click(i, spot, tray::Press::Left, true, false, false);
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            let mut p = POINT { x, y };
+            // SAFETY: converts a point for our own window.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p);
+            }
+            if let Some(spot) = app.spot_at(i, p.x as f32, p.y as f32) {
+                app.wheel(spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
+            }
+            Some(LRESULT(0))
+        }
+        WM_APPBAR => {
+            match w.0 as u32 {
+                ABN_POSCHANGED => {
+                    let a = app.bars[i].screen.area;
+                    let reserve = ((size::BAR_H + 2.0 * size::GAP) * s) as i32;
+                    appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
+                }
+                ABN_FULLSCREENAPP => app.check_covered(),
+                _ => {}
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+        _ => None,
+    }
+}
+
+fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    let (x, y) = xy(l);
+    let spot_at = |app: &App, x: i32, y: i32| app.launcher.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
+    match msg {
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(w.0 as u32)
+                && !c.is_control()
+            {
+                app.type_text(c);
+            }
+            Some(LRESULT(0))
+        }
+        WM_KEYDOWN => {
+            let (_, ctrl) = keys_held();
+            app.launcher_key(w.0 as u16, ctrl).then_some(LRESULT(0))
+        }
+        WM_MOUSEMOVE => {
+            let h = spot_at(app, x, y);
+            if h != app.launcher.hover {
+                app.launcher.hover = h;
+                app.launcher.dirty = true;
+            }
+            None
+        }
+        WM_LBUTTONUP => {
+            match spot_at(app, x, y) {
+                Some(LSpot::Row(r)) => {
+                    app.launcher.sel = r;
+                    app.run_row(r, false);
+                }
+                Some(LSpot::Settings) => {
+                    app.close_launcher();
+                    apps::launch(&apps::Launch::Open("ms-settings:".into()), false);
+                }
+                Some(LSpot::Power) => {
+                    let r = app.launcher.hits.iter().find(|(s, _)| *s == LSpot::Power).map(|(_, r)| *r).unwrap_or_default();
+                    let (px, py) = (app.launcher.x + (r.x + r.w / 2.0) as i32, app.launcher.y + r.y as i32);
+                    app.power_menu(px, py);
+                }
+                None => {}
+            }
+            Some(LRESULT(0))
+        }
+        WM_RBUTTONUP => {
+            if let Some(LSpot::Row(r)) = spot_at(app, x, y) {
+                let (px, py) = (app.launcher.x + x, app.launcher.y + y);
+                app.launcher_menu(r, px, py);
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            app.scroll_launcher(((w.0 >> 16) & 0xffff) as i16 as f32);
+            Some(LRESULT(0))
+        }
+        WM_ACTIVATE => {
+            // Clicking anywhere else closes the launcher, as Start does. A QA run is driven by
+            // messages while other windows are in front: it closes only when told.
+            if (w.0 & 0xffff) as u32 == WA_INACTIVE && !app.qa && app.launcher.open && app.menu_on.is_none() && now() - app.launcher.opened_at > 150.0 {
+                app.close_launcher();
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    let (x, y) = xy(l);
+    let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
+    match msg {
+        WM_MOUSEMOVE => {
+            track_leave(hwnd);
+            let h = spot_at(app);
+            if h != app.popup.hover {
+                app.popup.hover = h;
+                app.popup.dirty = true;
+            }
+            Some(LRESULT(0))
+        }
+        WM_LBUTTONUP => {
+            if let Some(s) = spot_at(app) {
+                app.popup_click(s, tray::Press::Left);
+            }
+            Some(LRESULT(0))
+        }
+        WM_RBUTTONUP => {
+            if let Some(s @ ui::PopupSpot::Tray(_)) = spot_at(app) {
+                app.popup_click(s, tray::Press::Right);
+            }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
+        _ => None,
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_PAINT {
+        // SAFETY: nothing to paint through GDI; the frame comes from Direct2D.
+        unsafe {
+            let _ = ValidateRect(Some(hwnd), None);
+        }
+        with_app(|app| {
+            app.dirty_bars();
+            app.launcher.dirty = true;
+            app.popup.dirty = true;
+            request_draw(app);
+        });
+        return LRESULT(0);
+    }
+    if let Some(r) = handle(hwnd, msg, w, l) {
+        return r;
+    }
+    // Messages that came while Glassbar was busy (a call inside an action sent them): ours are
+    // posted again, everything else gets the default.
+    if (0x8000..0xC000).contains(&msg) && APP.with(|a| a.try_borrow_mut().is_err()) {
+        // SAFETY: posting to our own window.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), msg, w, l);
+        }
+        return LRESULT(0);
+    }
+    // SAFETY: default handling for our own window.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+// ---------- Windows events ----------
+
+unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
+    if id_object != OBJID_WINDOW.0 || id_child != CHILDID_SELF as i32 || hwnd.is_invalid() {
+        return;
+    }
+    let main = MAIN.load(Ordering::SeqCst);
+    if event == EVENT_OBJECT_SHOW {
+        let class = tasks::class_of(hwnd);
+        if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+            post(main, WM_TASKBAR_SHOWN, 0);
+        }
+        return;
+    }
+    post(main, WM_REFRESH, 0);
+}
+
+fn hook_events(qa: bool) {
+    // SAFETY: out-of-context hooks calling a static function on this thread's message loop.
+    unsafe {
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(win_event), 0, 0, flags);
+        SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(win_event), 0, 0, flags);
+        SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(win_event), 0, 0, flags);
+        if !qa {
+            // Explorer showing its taskbar again: only Explorer's own windows are watched.
+            let tray = tray::explorer_tray();
+            if tray != 0 {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(HWND(tray as *mut _), Some(&mut pid));
+                SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT);
+            }
+        }
+    }
+}
+
+// ---------- Modes ----------
+
+/// `--standin <name> [--aumid <id>] [--tray]`: a made-up program for QA runs. Its window is of
+/// class `GlassbarStandin` (the only windows a QA dock lists), it can carry an app ID, add a
+/// tray icon to the QA tray host, and flash when told. What reaches it is written to
+/// `%TEMP%\glassbar-qa\standin-<name>.log`.
+fn standin(args: &[String]) {
+    let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
+    let name = arg("--standin").unwrap_or_else(|| "Stand-in".into());
+    let log_file = std::env::temp_dir().join("glassbar-qa").join(format!("standin-{name}.log"));
+    let _ = std::fs::write(&log_file, "");
+    STANDIN_LOG.with(|l| *l.borrow_mut() = Some(log_file));
+    register(w!("GlassbarStandin"), Some(standin_proc), false);
+    let title = HSTRING::from(name.as_str());
+    let at = (args.iter().position(|a| a == "--standin").unwrap_or(0) as i32) * 7 + (name.len() as i32 * 37) % 200;
+    // SAFETY: a normal top-level window of our class; a message loop until it is closed.
+    unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("GlassbarStandin"), &title, WS_OVERLAPPEDWINDOW, 40 + at, 40 + at, 420, 260, None, None, Some(inst.into()), None) else { return };
+        if let Some(id) = arg("--aumid") {
+            set_window_app_id(hwnd, &id);
+        }
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if args.iter().any(|a| a == "--tray") {
+            let icon = LoadIconW(None, IDI_INFORMATION).unwrap_or_default();
+            if let Ok(host) = FindWindowW(w!("GlassbarQATray"), None) {
+                let data = tray::build(tray::NIM_ADD, hwnd.0 as usize as u32, 1, WM_STANDIN_TRAY, icon.0 as usize as u32, &format!("{name} tray"));
+                standin_log(&format!("tray added {}", tray::send_to(host.0 as isize, &data)));
+            }
+        }
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+thread_local! {
+    static STANDIN_LOG: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+fn standin_log(line: &str) {
+    STANDIN_LOG.with(|l| {
+        if let Some(p) = l.borrow().as_ref()
+            && let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(p)
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    });
+}
+
+extern "system" fn standin_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_STANDIN_TRAY => {
+            standin_log(&format!("tray message {:#x}", l.0 & 0xffff));
+            LRESULT(0)
+        }
+        WM_STANDIN_FLASH => {
+            let f = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
+            // SAFETY: flashes our own window.
+            unsafe {
+                let _ = FlashWindowEx(&f);
+            }
+            standin_log("flash");
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            standin_log("close");
+            // SAFETY: our own window.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            // SAFETY: ends the stand-in's loop.
+            unsafe { PostQuitMessage(0) };
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            if (w.0 & 0xffff) as u32 != WA_INACTIVE {
+                standin_log("activated");
+            }
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        WM_SIZE => {
+            if w.0 as u32 == SIZE_MINIMIZED {
+                standin_log("minimized");
+            }
+            // SAFETY: default handling.
+            unsafe { DefWindowProcW(hwnd, msg, w, l) }
+        }
+        // SAFETY: default handling.
+        _ => unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    }
+}
+
+/// Gives a window an app ID, as programs that group their windows do.
+fn set_window_app_id(hwnd: HWND, id: &str) {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+    // SAFETY: COM on this thread; the property store is our own window's.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(store) = SHGetPropertyStoreForWindow::<IPropertyStore>(hwnd) else { return };
+        let pv = windows::Win32::System::Com::StructuredStorage::PROPVARIANT::from(id);
+        let _ = store.SetValue(&PKEY_AppUserModel_ID, &pv);
+        let _ = store.Commit();
+    }
+}
+
+fn message_box(title: &str, text: &str, question: bool) -> bool {
+    let flags = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    // SAFETY: a plain modal box.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags) == IDYES }
+}
+
+fn retry_box(title: &str, text: &str) -> bool {
+    // SAFETY: a plain modal box.
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY }
+}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    let has = |k: &str| args.iter().any(|a| a == k);
+    let qa_run = has("--qa") || has("--standin");
+    let _ = QA.set(qa_run);
+    let _ = START.set(std::time::Instant::now());
+    // SAFETY: process-wide settings made once, before any window.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    if let Some(i) = args.iter().position(|a| a == "--scan") {
+        let cache = args.get(i + 1).map(PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("glassbar-scan"));
+        let _ = std::fs::create_dir_all(&cache);
+        startmenu::scan(&cache);
+        return std::process::ExitCode::SUCCESS;
+    }
+    if has("--standin") {
+        standin(&args);
+        return std::process::ExitCode::SUCCESS;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--guard") {
+        let pid = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(0);
+        taskbar::guard(pid, &store::data_dir(), MAIN_CLASS);
+        return std::process::ExitCode::SUCCESS;
+    }
+    if has("--restore") {
+        taskbar::restore(&store::data_dir());
+        return std::process::ExitCode::SUCCESS;
+    }
+    if has("--uninstall") {
+        let quiet = has("--quiet");
+        if !quiet && !message_box("Uninstall Glassbar", "Remove Glassbar from this PC? Windows' own taskbar comes back. Your pinned apps and settings stay in case you install it again.", true) {
+            return std::process::ExitCode::SUCCESS;
+        }
+        loop {
+            match install::uninstall() {
+                Ok(()) => break,
+                Err(install::Failure::StillOpen) if !quiet && retry_box("Uninstall Glassbar", "Glassbar is still open, and Uninstall can't close it (it was probably started as administrator). Quit Glassbar from its menu, then choose Retry.") => continue,
+                Err(_) => return std::process::ExitCode::FAILURE,
+            }
+        }
+        taskbar::restore(&store::data_dir());
+        if !quiet {
+            message_box("Glassbar", "Glassbar was removed. Windows' taskbar is back.", false);
+        }
+        return std::process::ExitCode::SUCCESS;
+    }
+    if install::is_setup() && !qa_run {
+        loop {
+            match install::install(VERSION, true) {
+                Ok(target) => {
+                    let _ = std::process::Command::new(&target).spawn();
+                    return std::process::ExitCode::SUCCESS;
+                }
+                Err(install::Failure::StillOpen) if retry_box("Glassbar setup", "Glassbar is still open, and this setup can't close it (it was probably started as administrator). Quit Glassbar from its menu, then choose Retry.") => continue,
+                Err(install::Failure::Error(e)) => {
+                    message_box("Glassbar setup", &e, false);
+                    return std::process::ExitCode::FAILURE;
+                }
+                Err(_) => return std::process::ExitCode::FAILURE,
+            }
+        }
+    }
+    match run(qa_run, has("--log")) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            log(&format!("error: {e}"));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(qa: bool, log_on: bool) -> Result<()> {
+    let data = if qa { std::env::temp_dir().join("glassbar-qa") } else { store::data_dir() };
+    let cache = if qa { data.join("cache") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("glassbar").join("cache") };
+    let _ = std::fs::create_dir_all(&cache);
+    if qa || log_on {
+        let path = if qa { data.join("qa.log") } else { std::env::temp_dir().join("glassbar.log") };
+        if let Ok(mut g) = LOG.lock() {
+            *g = std::fs::File::create(path).ok();
+        }
+    }
+    log(&format!("Glassbar {VERSION}{}", if qa { " (QA)" } else { "" }));
+    let c = classes(qa);
+    // One Glassbar at a time: a second start opens the first one's launcher.
+    // SAFETY: a named mutex owned until the process ends.
+    let _mutex = unsafe {
+        let m = windows::Win32::System::Threading::CreateMutexW(None, true, if qa { w!("Local\\GlassbarQA") } else { w!("Local\\Glassbar") })?;
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Ok(h) = FindWindowW(c.main, None) {
+                let _ = PostMessageW(Some(h), WM_SECOND, WPARAM(0), LPARAM(0));
+            }
+            return Ok(());
+        }
+        m
+    };
+    for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, false)] {
+        register(class, Some(wndproc), dbl);
+    }
+    register(c.tray, Some(tray::host_proc), false);
+    let main = create(c.main, WS_EX_TOOLWINDOW, w!("Glassbar"));
+    MAIN.store(main.0 as isize, Ordering::SeqCst);
+    let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
+    view::glass(launcher, false);
+    let popup = create(c.popup, glass_ex(false), w!(""));
+    view::glass(popup, true);
+    let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
+    let store = store::Store::open(&data);
+    let entries = apps::load_entries(&cache);
+    let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
+    let mut tracker = tasks::Tracker::default();
+    if qa {
+        tracker.only_class = Some("GlassbarStandin");
+    }
+    let mut app = App {
+        qa,
+        data: data.clone(),
+        cache,
+        store,
+        gfx,
+        main,
+        bars: Vec::new(),
+        launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0 },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false },
+        tracker,
+        entries,
+        pins: Vec::new(),
+        items: Vec::new(),
+        icons,
+        icon_files: Default::default(),
+        status: if qa { status::Status::qa() } else { status::Status::read() },
+        tray: Vec::new(),
+        hover: None,
+        press: None,
+        drag: None,
+        menu: Vec::new(),
+        menu_on: None,
+        last_active: Default::default(),
+        recent_docs: Vec::new(),
+        quit: false,
+        frames: 0,
+    };
+    // Pins: saved ones, or on the first start Windows' own taskbar's.
+    if !app.store.top_flag("imported") && !qa {
+        app.pins = apps::windows_taskbar_pins(&app.entries);
+        app.store.set_top("imported", serde_json::Value::Bool(true));
+        app.save_pins();
+        log(&format!("imported {} pins from the taskbar", app.pins.len()));
+    } else {
+        app.pins = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
+    }
+    if !qa && app.store.flag("launchAtLogin") != install::autostart() && install::installed_exe().exists() {
+        install::set_autostart(app.store.flag("launchAtLogin"));
+    }
+    // Take over from Windows' taskbar (never in a QA run).
+    let tray_host = create(c.tray, WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!(""));
+    let mut winkey_thread = None;
+    if !qa {
+        taskbar::hide(&app.data);
+        EXPLORER.with(|e| e.set(tray::explorer_tray()));
+        // The guard gives the taskbar back if this process ends without doing so.
+        use std::os::windows::process::CommandExt;
+        let exe = std::env::current_exe().unwrap_or_default();
+        let _ = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
+        winkey_thread = winkey::start(main.0 as isize);
+    }
+    tray::start(tray_host.0 as isize, main.0 as isize, WM_TRAY, qa);
+    // SAFETY: registers our main window for shell and Explorer notifications.
+    unsafe {
+        let _ = RegisterShellHookWindow(main);
+        SHELLHOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
+        TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        let _ = ChangeWindowMessageFilterEx(main, TASKBAR_CREATED.get(), MSGFLT_ALLOW, None);
+    }
+    hook_events(qa);
+    app.windows_changed();
+    make_bars(&mut app);
+    app.tray_changed();
+    set_timer(main, T_STATUS, 2000);
+    if !qa {
+        set_timer(main, T_RAISE, 10_000);
+    }
+    trim_soon(main);
+    refresh_scan(&app);
+    request_draw(&app);
+    APP.with(|a| *a.borrow_mut() = Some(app));
+    // SAFETY: the message loop of the UI thread.
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    log("quitting");
+    // Give everything back: the tray to Explorer, the taskbar, the keyboard.
+    let mut app = APP.with(|a| a.borrow_mut().take());
+    if let Some(app) = app.as_mut() {
+        app.store.flush();
+        for b in &app.bars {
+            if b.appbar {
+                appbar(b.hwnd, None);
+            }
+        }
+        view::drop_thumbnails(&mut app.popup);
+    }
+    winkey::stop();
+    if let Some(t) = winkey_thread {
+        let _ = t.join();
+    }
+    tray::stop();
+    // SAFETY: our own window.
+    unsafe {
+        let _ = DestroyWindow(tray_host);
+    }
+    if !qa {
+        taskbar::restore(&data);
+    }
+    if let Some(app) = app.as_mut() {
+        let mut threads = Vec::new();
+        threads.extend(app.gfx.stop_decoder());
+        threads.extend(app.icons.stop());
+        for t in threads {
+            let _ = t.join();
+        }
+    }
+    drop(app);
+    log("quit");
+    Ok(())
+}

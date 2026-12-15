@@ -1,0 +1,1404 @@
+//! Glassbar's state and behaviour: the dock on each screen, its buttons (pinned and open apps),
+//! the launcher, the pop-ups (window previews, names, hidden tray icons), the menus, and what
+//! each click, key and Windows event does. Drawing is in `view.rs`.
+
+use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
+use crate::draw::Rect;
+use crate::gfx::{Gfx, Surface};
+use crate::glass::{self, Screen};
+use crate::search::{self, Found, Kind};
+use crate::status::{self, Status};
+use crate::store::Store;
+use crate::tasks::Tracker;
+use crate::tray::{self, Press};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// The dock's measures in device-independent pixels (scaled by each screen's DPI).
+pub mod size {
+    pub const BAR_H: f32 = 56.0;
+    pub const GAP: f32 = 8.0;
+    pub const PAD: f32 = 6.0;
+    pub const SLOT: f32 = 44.0;
+    pub const ICON: f32 = 30.0;
+    pub const SMALL_SLOT: f32 = 30.0;
+    pub const SEP: f32 = 13.0;
+    pub const LAUNCHER_W: f32 = 620.0;
+    pub const LAUNCHER_H: f32 = 600.0;
+    pub const ROW_H: f32 = 42.0;
+    pub const HEADER_H: f32 = 30.0;
+    pub const THUMB_W: f32 = 220.0;
+    pub const THUMB_H: f32 = 132.0;
+}
+
+/// A place on the dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    Launcher,
+    TaskView,
+    Item(usize),
+    Chevron,
+    Tray(usize),
+    Net,
+    Volume,
+    Battery,
+    Clock,
+}
+
+impl Spot {
+    /// The number a QA run names it by.
+    pub fn code(self) -> usize {
+        match self {
+            Spot::Item(i) => i,
+            Spot::Launcher => 1000,
+            Spot::TaskView => 1001,
+            Spot::Chevron => 1002,
+            Spot::Net => 1003,
+            Spot::Volume => 1004,
+            Spot::Battery => 1005,
+            Spot::Clock => 1006,
+            Spot::Tray(i) => 2000 + i,
+        }
+    }
+    pub fn from_code(c: usize) -> Option<Spot> {
+        Some(match c {
+            0..=999 => Spot::Item(c),
+            1000 => Spot::Launcher,
+            1001 => Spot::TaskView,
+            1002 => Spot::Chevron,
+            1003 => Spot::Net,
+            1004 => Spot::Volume,
+            1005 => Spot::Battery,
+            1006 => Spot::Clock,
+            2000..=2999 => Spot::Tray(c - 2000),
+            _ => return None,
+        })
+    }
+}
+
+pub struct Bar {
+    pub hwnd: HWND,
+    pub surface: Option<Surface>,
+    pub screen: Screen,
+    /// The window's place on the screen, in pixels.
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Where each button was drawn (window pixels).
+    pub hits: Vec<(Spot, Rect)>,
+    pub appbar: bool,
+    /// A program covers this screen (a game, a video): the dock steps aside.
+    pub covered: bool,
+    /// Auto-hide: the dock is out (the pointer reached the bottom edge).
+    pub out: bool,
+    /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
+    pub edge: Option<HWND>,
+    pub dirty: bool,
+}
+
+/// A dock button: a pinned app, an open app, or both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub key: String,
+    pub name: String,
+    pub pin: Option<usize>,
+    pub entry: Option<usize>,
+    pub windows: Vec<isize>,
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
+    pub icon_key: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopupSpot {
+    Window(usize),
+    Close(usize),
+    Tray(usize),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PopupKind {
+    Label(String),
+    Previews { item: usize, windows: Vec<(isize, String)> },
+    Overflow,
+}
+
+pub struct Popup {
+    pub hwnd: HWND,
+    pub surface: Option<Surface>,
+    pub kind: Option<PopupKind>,
+    pub bar: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub scale: f32,
+    pub hits: Vec<(PopupSpot, Rect)>,
+    pub hover: Option<PopupSpot>,
+    pub thumbs: Vec<isize>,
+    pub dirty: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LSpot {
+    Row(usize),
+    Settings,
+    Power,
+}
+
+pub struct Launcher {
+    pub hwnd: HWND,
+    pub surface: Option<Surface>,
+    pub open: bool,
+    pub query: String,
+    pub rows: Vec<Found>,
+    /// Where each section starts, and its title (the empty launcher: Recent, All apps).
+    pub sections: Vec<(usize, &'static str)>,
+    pub sel: usize,
+    pub scroll: f32,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub scale: f32,
+    pub hits: Vec<(LSpot, Rect)>,
+    pub hover: Option<LSpot>,
+    pub dirty: bool,
+    pub opened_at: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IconState {
+    Pending,
+    Ready(PathBuf),
+    Failed,
+}
+
+/// What a menu was opened on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuOn {
+    Item(usize),
+    Bar,
+    LauncherRow(usize),
+    Power,
+}
+
+/// Menu command numbers.
+pub mod cmd {
+    pub const OPEN_NEW: u32 = 1;
+    pub const PIN: u32 = 2;
+    pub const CLOSE: u32 = 3;
+    pub const ADMIN: u32 = 4;
+    pub const LOCATION: u32 = 5;
+    pub const TASK_MANAGER: u32 = 20;
+    pub const TASKBAR_SETTINGS: u32 = 21;
+    pub const AUTO_HIDE: u32 = 22;
+    pub const ALL_DISPLAYS: u32 = 23;
+    pub const AUTOSTART: u32 = 24;
+    pub const WEB_BING: u32 = 25;
+    pub const WEB_GOOGLE: u32 = 26;
+    pub const WEB_DDG: u32 = 27;
+    pub const WEB_OFF: u32 = 28;
+    pub const QUIT: u32 = 29;
+    pub const POWER: u32 = 40;
+    pub const RECENT: u32 = 1000;
+}
+
+pub const WEB: [(u32, &str, &str); 3] = [
+    (cmd::WEB_BING, "Bing", "https://www.bing.com/search?q=%s"),
+    (cmd::WEB_GOOGLE, "Google", "https://www.google.com/search?q=%s"),
+    (cmd::WEB_DDG, "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+];
+
+/// A menu line: command, text, checked, a submenu's items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuLine {
+    pub cmd: u32,
+    pub text: String,
+    pub checked: bool,
+    pub sub: Vec<MenuLine>,
+}
+
+fn line(cmd: u32, text: &str) -> MenuLine {
+    MenuLine { cmd, text: text.into(), checked: false, sub: Vec::new() }
+}
+
+fn sep() -> MenuLine {
+    line(0, "")
+}
+
+pub struct App {
+    pub qa: bool,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    pub store: Store,
+    pub gfx: Gfx,
+    pub main: HWND,
+    pub bars: Vec<Bar>,
+    pub launcher: Launcher,
+    pub popup: Popup,
+    pub tracker: Tracker,
+    pub entries: Vec<Entry>,
+    pub pins: Vec<Pin>,
+    pub items: Vec<Item>,
+    pub icons: Icons,
+    pub icon_files: HashMap<String, IconState>,
+    pub status: Status,
+    pub tray: Vec<tray::Icon>,
+    /// The spot under the pointer, and on which dock.
+    pub hover: Option<(usize, Spot)>,
+    /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
+    pub press: Option<(usize, Spot, i32)>,
+    /// A pinned button being dragged: its pin index.
+    pub drag: Option<usize>,
+    pub menu: Vec<MenuLine>,
+    pub menu_on: Option<MenuOn>,
+    /// When each window was last in front (cycling through an app's windows).
+    pub last_active: HashMap<isize, f64>,
+    pub recent_docs: Vec<(String, String)>,
+    pub quit: bool,
+    pub frames: u64,
+}
+
+pub fn now() -> f64 {
+    crate::now()
+}
+
+impl App {
+    pub fn scale(&self, bar: usize) -> f32 {
+        self.bars.get(bar).map_or(1.0, |b| b.screen.scale)
+    }
+
+    // ---------- Settings ----------
+
+    pub fn web_search(&self) -> String {
+        self.store.setting("webSearch").and_then(Value::as_str).unwrap_or("").to_owned()
+    }
+
+    pub fn recent(&self) -> Vec<String> {
+        self.store.list("recent").iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
+    }
+
+    fn remember(&mut self, app_id: &str) {
+        let mut r = self.recent();
+        r.retain(|x| x != app_id);
+        r.insert(0, app_id.to_owned());
+        r.truncate(12);
+        self.store.set_list("recent", r.into_iter().map(Value::from).collect());
+        self.store.flush();
+    }
+
+    pub fn save_pins(&mut self) {
+        let list = self.pins.iter().map(Pin::to_json).collect();
+        self.store.set_list("pins", list);
+        self.store.flush();
+    }
+
+    // ---------- Dock buttons ----------
+
+    /// Builds the buttons from the pins and the open windows. Returns true when they changed.
+    pub fn rebuild(&mut self) -> bool {
+        let mut items: Vec<Item> = Vec::new();
+        for (i, p) in self.pins.iter().enumerate() {
+            let entry = self.entries.iter().position(|e| p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (p.app_id.is_none() && p.exe.is_some() && e.exe == p.exe));
+            items.push(Item { key: format!("pin:{i}"), name: p.name.clone(), pin: Some(i), entry, windows: Vec::new(), exe: p.exe.clone(), aumid: p.app_id.clone(), icon_key: format!("pin:{}", Launch::of_pin(p).map(|l| l.describe()).unwrap_or_default()) });
+        }
+        for t in &self.tracker.tasks {
+            // Several pins can match one program's window (each with its own app ID): the best
+            // match wins, the window's own app ID first, then a pin that names only the program.
+            let rank = |it: &Item| -> Option<u8> {
+                match it.pin {
+                    Some(pi) => {
+                        let p = &self.pins[pi];
+                        if !apps::belongs(p.app_id.as_deref(), p.exe.as_deref(), t) {
+                            return None;
+                        }
+                        Some(match (p.app_id.as_deref(), t.aumid.as_deref()) {
+                            (Some(a), Some(w)) if a.eq_ignore_ascii_case(w) => 0,
+                            (None, _) => 1,
+                            (Some(a), _) if apps::path_like(a) => 1,
+                            _ => 2,
+                        })
+                    }
+                    None => (it.key == t.group()).then_some(0),
+                }
+            };
+            let owner = items.iter().enumerate().filter_map(|(i, it)| rank(it).map(|r| (r, i))).min().map(|(_, i)| i);
+            match owner {
+                Some(o) => items[o].windows.push(t.hwnd),
+                None => {
+                    let entry = self.entries.iter().position(|e| apps::belongs(Some(&e.app_id), e.exe.as_deref(), t));
+                    let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| if t.exe.is_empty() || self.qa { t.title.clone() } else { apps::program_name(&t.exe) });
+                    items.push(Item { key: t.group(), name, pin: None, entry, windows: vec![t.hwnd], exe: (!t.exe.is_empty()).then(|| t.exe.clone()), aumid: t.aumid.clone(), icon_key: t.group() });
+                }
+            }
+        }
+        for it in &items {
+            self.want_icon(it);
+        }
+        let changed = items != self.items;
+        self.items = items;
+        changed
+    }
+
+    /// Asks the `icons` thread for a button's icon if it has none yet.
+    fn want_icon(&mut self, it: &Item) {
+        if let Some(e) = it.entry.and_then(|e| self.entries.get(e))
+            && let Some(png) = &e.icon
+            && png.exists()
+        {
+            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
+            return;
+        }
+        if self.icon_files.contains_key(&it.icon_key) {
+            return;
+        }
+        let saved = apps::icon_file(&self.cache, &it.icon_key);
+        if saved.exists() {
+            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
+            return;
+        }
+        let mut sources = Vec::new();
+        if let Some(pi) = it.pin {
+            let p = &self.pins[pi];
+            if let Some(l) = &p.link {
+                sources.push(IconSource::Shell(l.clone()));
+            }
+            if let Some(a) = &p.app_id {
+                sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+            }
+        } else if let Some(a) = &it.aumid {
+            sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+        }
+        if let Some(e) = &it.exe {
+            sources.push(IconSource::Exe(e.clone()));
+            sources.push(IconSource::Shell(e.clone()));
+        }
+        if let Some(&w) = it.windows.first() {
+            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+        }
+        self.icon_files.insert(it.icon_key.clone(), IconState::Pending);
+        self.icons.ask(&it.icon_key, sources);
+    }
+
+    /// Icons the `icons` thread saved.
+    pub fn icons_ready(&mut self) {
+        for (key, file) in self.icons.take() {
+            self.icon_files.insert(key, file.map_or(IconState::Failed, IconState::Ready));
+        }
+        self.dirty_bars();
+    }
+
+    pub fn icon_of(&self, key: &str) -> Option<&PathBuf> {
+        match self.icon_files.get(key) {
+            Some(IconState::Ready(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The window of an item that is in front, if any.
+    pub fn active_window(&self, i: usize) -> Option<isize> {
+        self.items.get(i)?.windows.iter().copied().find(|w| *w == self.tracker.foreground)
+    }
+
+    pub fn flashing(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| it.windows.iter().any(|w| self.tracker.flashing.contains(w)))
+    }
+
+    /// Windows changed (the shell hook, a foreground or minimize event).
+    pub fn windows_changed(&mut self) {
+        let fg_before = self.tracker.foreground;
+        let changed = self.tracker.refresh();
+        if self.tracker.foreground != fg_before {
+            self.last_active.insert(self.tracker.foreground, now());
+        }
+        let rebuilt = self.rebuild();
+        if changed || rebuilt {
+            self.dirty_bars();
+            if let Some(PopupKind::Previews { item, .. }) = self.popup.kind.clone() {
+                self.show_previews(item);
+            }
+        }
+        self.check_covered();
+    }
+
+    pub fn dirty_bars(&mut self) {
+        for b in &mut self.bars {
+            b.dirty = true;
+        }
+    }
+
+    // ---------- Screens ----------
+
+    /// Whether the program in front covers a whole screen (a game, a video): the dock on that
+    /// screen steps aside until it does not.
+    pub fn check_covered(&mut self) {
+        let fg = self.tracker.foreground;
+        let full = fg != 0 && !self.qa && covers_screen(HWND(fg as *mut _));
+        let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        for i in 0..self.bars.len() {
+            let covered = on == Some(self.bars[i].screen.handle);
+            if covered != self.bars[i].covered {
+                self.bars[i].covered = covered;
+                self.place_bar(i);
+            }
+        }
+    }
+
+    /// Puts a dock where it belongs and shows or hides it.
+    pub fn place_bar(&mut self, i: usize) {
+        let auto = self.store.flag("autoHide") && !self.qa;
+        let b = &self.bars[i];
+        let show = !b.covered && (!auto || b.out || self.launcher.open);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let flags = SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y, b.w, b.h, flags);
+            if let Some(e) = b.edge {
+                let _ = ShowWindow(e, if auto && !b.covered && !show { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+        self.bars[i].dirty = true;
+    }
+
+    /// The pointer reached the bottom edge of an auto-hidden dock's screen.
+    pub fn bring_out(&mut self, i: usize) {
+        if i < self.bars.len() && !self.bars[i].out {
+            self.bars[i].out = true;
+            self.place_bar(i);
+        }
+    }
+
+    /// Auto-hide: puts docks away once the pointer is off them (and their pop-up).
+    pub fn put_away_check(&mut self) -> bool {
+        if !self.store.flag("autoHide") || self.launcher.open {
+            return self.bars.iter().any(|b| b.out);
+        }
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let mut any = false;
+        for i in 0..self.bars.len() {
+            let b = &self.bars[i];
+            if !b.out {
+                continue;
+            }
+            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
+            let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
+            if near || on_popup || self.press.is_some() {
+                any = true;
+                continue;
+            }
+            self.bars[i].out = false;
+            self.place_bar(i);
+        }
+        any
+    }
+
+    // ---------- Clicks on the dock ----------
+
+    pub fn spot_at(&self, bar: usize, x: f32, y: f32) -> Option<Spot> {
+        self.bars.get(bar)?.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
+    }
+
+    /// The middle of a spot, on the screen (menus and tray icons open there).
+    pub fn spot_screen(&self, bar: usize, spot: Spot) -> (i32, i32) {
+        let Some(b) = self.bars.get(bar) else { return (0, 0) };
+        let r = b.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
+        (b.x + (r.x + r.w / 2.0) as i32, b.y + r.y as i32)
+    }
+
+    /// A click on the dock. `shift`, `ctrl`: the keys held.
+    pub fn click(&mut self, bar: usize, spot: Spot, press: Press, middle: bool, shift: bool, ctrl: bool) {
+        crate::log(&format!("click {:?} {:?}{}", spot, press, if middle { " middle" } else { "" }));
+        self.hide_popup();
+        match spot {
+            Spot::Launcher => match press {
+                Press::Right => self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x58)]),
+                _ => self.toggle_launcher(Some(bar)),
+            },
+            Spot::TaskView => self.press_keys(&[VK_LWIN, VK_TAB]),
+            Spot::Item(i) => {
+                if press == Press::Right {
+                    self.item_menu(bar, i);
+                } else if middle || (shift && press == Press::Left) {
+                    self.open_new(i, ctrl && shift);
+                } else {
+                    self.activate_item(i);
+                }
+            }
+            Spot::Chevron => self.show_overflow(bar),
+            Spot::Tray(n) => {
+                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+                if let Some(icon) = icons.get(n) {
+                    let (x, y) = self.spot_screen(bar, spot);
+                    tray::click(icon, press, x, y);
+                }
+            }
+            Spot::Net | Spot::Volume | Spot::Battery => {
+                if press != Press::Right {
+                    status::open_quick_settings();
+                }
+            }
+            Spot::Clock => {
+                if press != Press::Right {
+                    status::open_notifications();
+                }
+            }
+        }
+        if press == Press::Right && !matches!(spot, Spot::Item(_) | Spot::Tray(_) | Spot::Launcher) {
+            self.bar_menu(bar, spot);
+        }
+        self.dirty_bars();
+    }
+
+    fn press_keys(&self, keys: &[VIRTUAL_KEY]) {
+        crate::log(&format!("action keys {:?}", keys.iter().map(|k| k.0).collect::<Vec<_>>()));
+        if !self.qa {
+            crate::platform::press(keys);
+        }
+    }
+
+    /// Shows the desktop (Win+D), from the corner of the screen.
+    pub fn show_desktop(&self) {
+        self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x44)]);
+    }
+
+    /// Left click on a button: start the app, bring its window forward, minimize it when it is
+    /// in front already, or go to its next window.
+    pub fn activate_item(&mut self, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        if it.windows.is_empty() {
+            self.open_new(i, false);
+            return;
+        }
+        let fg = self.tracker.foreground;
+        if let Some(pos) = it.windows.iter().position(|w| *w == fg) {
+            if it.windows.len() == 1 {
+                crate::log(&format!("action minimize {}", it.name));
+                crate::tasks::minimize(fg);
+            } else {
+                let next = it.windows[(pos + 1) % it.windows.len()];
+                crate::log(&format!("action activate {} {}", it.name, (pos + 1) % it.windows.len()));
+                crate::tasks::activate(next);
+            }
+        } else {
+            // The window used last.
+            let w = it.windows.iter().copied().max_by(|a, b| self.last_active.get(a).unwrap_or(&0.0).total_cmp(self.last_active.get(b).unwrap_or(&0.0))).unwrap_or(it.windows[0]);
+            let n = it.windows.iter().position(|x| *x == w).unwrap_or(0);
+            crate::log(&format!("action activate {} {}", it.name, n));
+            crate::tasks::activate(w);
+        }
+        self.tracker.flashing.retain(|w| !it.windows.contains(w));
+    }
+
+    /// What starts a button's app again (a new window).
+    pub fn launch_of(&self, i: usize) -> Option<Launch> {
+        let it = self.items.get(i)?;
+        if let Some(p) = it.pin.and_then(|p| self.pins.get(p)) {
+            return Launch::of_pin(p);
+        }
+        if let Some(e) = it.entry.and_then(|e| self.entries.get(e)) {
+            return Some(Launch::AppId(e.app_id.clone()));
+        }
+        it.exe.clone().map(Launch::Open)
+    }
+
+    pub fn open_new(&mut self, i: usize, admin: bool) {
+        if let Some(l) = self.launch_of(i) {
+            apps::launch(&l, admin);
+        }
+    }
+
+    /// Pins a button's app, or unpins it.
+    pub fn toggle_pin(&mut self, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        match it.pin {
+            Some(p) => {
+                crate::log(&format!("action unpin {}", it.name));
+                self.pins.remove(p);
+            }
+            None => {
+                crate::log(&format!("action pin {}", it.name));
+                let pin = match it.entry.and_then(|e| self.entries.get(e)) {
+                    Some(e) => Pin::from_entry(e),
+                    None => Pin { name: it.name.clone(), app_id: it.aumid.clone(), exe: it.exe.clone(), link: None },
+                };
+                self.pins.push(pin);
+            }
+        }
+        self.save_pins();
+        self.rebuild();
+        self.dirty_bars();
+    }
+
+    /// Moves a pinned button (dragging).
+    pub fn move_pin(&mut self, from: usize, to: usize) {
+        if from >= self.pins.len() || to >= self.pins.len() || from == to {
+            return;
+        }
+        let p = self.pins.remove(from);
+        self.pins.insert(to, p);
+        self.rebuild();
+        self.dirty_bars();
+    }
+
+    /// The pinned button under a point of the dock while dragging (the nearest one).
+    pub fn pin_slot_at(&self, bar: usize, x: f32) -> Option<usize> {
+        let b = self.bars.get(bar)?;
+        let mut best: Option<(f32, usize)> = None;
+        for (s, r) in &b.hits {
+            if let Spot::Item(i) = s
+                && let Some(p) = self.items.get(*i).and_then(|it| it.pin)
+            {
+                let d = (r.x + r.w / 2.0 - x).abs();
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, p));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    pub fn close_item(&mut self, i: usize) {
+        if let Some(it) = self.items.get(i) {
+            crate::log(&format!("action close {} {}", it.name, it.windows.len()));
+            for w in &it.windows {
+                crate::tasks::close(*w);
+            }
+        }
+    }
+
+    // ---------- Menus ----------
+
+    fn item_menu(&mut self, bar: usize, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        let mut m = Vec::new();
+        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
+        if !self.recent_docs.is_empty() {
+            for (n, (name, _)) in self.recent_docs.iter().enumerate() {
+                m.push(line(cmd::RECENT + n as u32, name));
+            }
+            m.push(sep());
+        }
+        if self.launch_of(i).is_some() {
+            m.push(line(cmd::OPEN_NEW, &it.name));
+            m.push(line(cmd::ADMIN, "Run as administrator"));
+        }
+        if it.exe.is_some() {
+            m.push(line(cmd::LOCATION, "Open file location"));
+        }
+        m.push(line(cmd::PIN, if it.pin.is_some() { "Unpin from dock" } else { "Pin to dock" }));
+        match it.windows.len() {
+            0 => {}
+            1 => m.push(line(cmd::CLOSE, "Close window")),
+            _ => m.push(line(cmd::CLOSE, "Close all windows")),
+        }
+        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(i));
+    }
+
+    fn bar_menu(&mut self, bar: usize, spot: Spot) {
+        let web = self.web_search();
+        let mut search = Vec::new();
+        for (c, name, url) in WEB {
+            search.push(MenuLine { cmd: c, text: name.into(), checked: web == url, sub: Vec::new() });
+        }
+        search.push(MenuLine { cmd: cmd::WEB_OFF, text: "Off".into(), checked: web.is_empty(), sub: Vec::new() });
+        let m = vec![
+            line(cmd::TASK_MANAGER, "Task Manager"),
+            line(cmd::TASKBAR_SETTINGS, "Taskbar settings"),
+            sep(),
+            MenuLine { cmd: cmd::AUTO_HIDE, text: "Hide the dock automatically".into(), checked: self.store.flag("autoHide"), sub: Vec::new() },
+            MenuLine { cmd: cmd::ALL_DISPLAYS, text: "Show the dock on all displays".into(), checked: self.store.flag("allDisplays"), sub: Vec::new() },
+            MenuLine { cmd: cmd::AUTOSTART, text: "Start Glassbar with Windows".into(), checked: self.store.flag("launchAtLogin"), sub: Vec::new() },
+            MenuLine { cmd: 0, text: "Search the web with".into(), checked: false, sub: search },
+            sep(),
+            line(cmd::QUIT, "Quit Glassbar"),
+        ];
+        self.show_menu(bar, spot, m, MenuOn::Bar);
+    }
+
+    /// Shows a menu at a spot. A QA run keeps it (and logs it) for `run_command` instead: a
+    /// real menu would wait for a person.
+    fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
+        let (x, y) = self.spot_screen(bar, spot);
+        let owner = self.bars.get(bar).map_or(self.main, |b| b.hwnd);
+        self.open_menu(owner, x, y, m, on);
+    }
+
+    pub fn open_menu(&mut self, owner: HWND, x: i32, y: i32, m: Vec<MenuLine>, on: MenuOn) {
+        self.menu = m;
+        self.menu_on = Some(on);
+        if self.qa {
+            return;
+        }
+        let picked = track_menu(owner, x, y, &self.menu);
+        if picked != 0 {
+            self.run_command(picked);
+        } else {
+            self.menu.clear();
+            self.menu_on = None;
+        }
+    }
+
+    /// Runs a menu's command on what the menu was opened on.
+    pub fn run_command(&mut self, c: u32) {
+        let on = self.menu_on.take();
+        self.menu.clear();
+        crate::log(&format!("command {c} on {on:?}"));
+        match (on, c) {
+            (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
+            (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
+            (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
+            (Some(MenuOn::Item(i)), cmd::CLOSE) => self.close_item(i),
+            (Some(MenuOn::Item(i)), cmd::LOCATION) => {
+                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
+                    open_location(&exe);
+                }
+            }
+            (Some(MenuOn::Item(_)), n) if n >= cmd::RECENT => {
+                if let Some((_, path)) = self.recent_docs.get((n - cmd::RECENT) as usize).cloned() {
+                    apps::launch(&Launch::Open(path), false);
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::PIN) => {
+                if let Some(e) = self.launcher.rows.get(r).and_then(|f| f.entry) {
+                    let pin = Pin::from_entry(&self.entries[e]);
+                    match self.pins.iter().position(|p| p.app_id == pin.app_id) {
+                        Some(at) => {
+                            crate::log(&format!("action unpin {}", pin.name));
+                            self.pins.remove(at);
+                        }
+                        None => {
+                            crate::log(&format!("action pin {}", pin.name));
+                            self.pins.push(pin);
+                        }
+                    }
+                    self.save_pins();
+                    self.rebuild();
+                    self.dirty_bars();
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::ADMIN) => {
+                if let Some(f) = self.launcher.rows.get(r).cloned() {
+                    self.close_launcher();
+                    apps::launch(&f.launch, true);
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::LOCATION) => {
+                if let Some(exe) = self.launcher.rows.get(r).and_then(|f| f.entry).and_then(|e| self.entries[e].exe.clone()) {
+                    self.close_launcher();
+                    open_location(&exe);
+                }
+            }
+            (Some(MenuOn::Power), n) if (cmd::POWER..cmd::POWER + 5).contains(&n) => {
+                let p = [crate::platform::Power::Lock, crate::platform::Power::SignOut, crate::platform::Power::Sleep, crate::platform::Power::Restart, crate::platform::Power::ShutDown][(n - cmd::POWER) as usize];
+                self.close_launcher();
+                crate::platform::power(p);
+            }
+            (_, cmd::TASK_MANAGER) => {
+                apps::launch(&Launch::Open("taskmgr.exe".into()), false);
+            }
+            (_, cmd::TASKBAR_SETTINGS) => {
+                apps::launch(&Launch::Open("ms-settings:taskbar".into()), false);
+            }
+            (_, cmd::AUTO_HIDE) => {
+                let on = !self.store.flag("autoHide");
+                self.store.set("autoHide", Value::Bool(on));
+                self.store.flush();
+                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+            }
+            (_, cmd::ALL_DISPLAYS) => {
+                let on = !self.store.flag("allDisplays");
+                self.store.set("allDisplays", Value::Bool(on));
+                self.store.flush();
+                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+            }
+            (_, cmd::AUTOSTART) => {
+                let on = !self.store.flag("launchAtLogin");
+                self.store.set("launchAtLogin", Value::Bool(on));
+                self.store.flush();
+                if !self.qa {
+                    crate::install::set_autostart(on);
+                }
+            }
+            (_, cmd::WEB_OFF) => {
+                self.store.set("webSearch", Value::from(""));
+                self.store.flush();
+            }
+            (_, n) if WEB.iter().any(|(c, _, _)| *c == n) => {
+                if let Some((_, _, url)) = WEB.iter().find(|(c, _, _)| *c == n) {
+                    self.store.set("webSearch", Value::from(*url));
+                    self.store.flush();
+                }
+            }
+            (_, cmd::QUIT) => {
+                self.quit = true;
+            }
+            _ => {}
+        }
+        self.dirty_bars();
+    }
+
+    // ---------- Pop-ups ----------
+
+    /// The pointer rested on a dock spot: its windows' previews, or its name.
+    pub fn hover_popup(&mut self, bar: usize, spot: Spot) {
+        if self.drag.is_some() || self.launcher.open {
+            return;
+        }
+        if self.popup.kind == Some(PopupKind::Overflow) {
+            return;
+        }
+        match spot {
+            Spot::Item(i) => {
+                if self.items.get(i).is_some_and(|it| !it.windows.is_empty()) {
+                    self.popup.bar = bar;
+                    self.show_previews(i);
+                } else if let Some(it) = self.items.get(i) {
+                    let name = it.name.clone();
+                    self.show_label(bar, spot, name);
+                }
+            }
+            Spot::Launcher => self.show_label(bar, spot, "Start".into()),
+            Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
+            Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
+            Spot::Tray(n) => {
+                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+                if let Some(icon) = icons.get(n) {
+                    let (x, y) = self.spot_screen(bar, spot);
+                    tray::hover(icon, true, x, y);
+                    if icon.show_tip && !icon.tip.is_empty() {
+                        self.show_label(bar, spot, icon.tip.clone());
+                    }
+                }
+            }
+            Spot::Net | Spot::Volume | Spot::Battery => {
+                let tip = self.status.tip();
+                self.show_label(bar, spot, tip);
+            }
+            Spot::Clock => {
+                let tip = long_date();
+                self.show_label(bar, spot, tip);
+            }
+        }
+    }
+
+    fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
+        self.popup.bar = bar;
+        self.set_popup(Some(PopupKind::Label(text)), Some(spot));
+    }
+
+    pub fn show_previews(&mut self, i: usize) {
+        let Some(it) = self.items.get(i) else { return };
+        if it.windows.is_empty() {
+            self.hide_popup();
+            return;
+        }
+        let windows: Vec<(isize, String)> = it.windows.iter().map(|w| (*w, self.tracker.tasks.iter().find(|t| t.hwnd == *w).map(|t| t.title.clone()).unwrap_or_default())).collect();
+        let bar = self.popup.bar;
+        self.set_popup(Some(PopupKind::Previews { item: i, windows }), Some(Spot::Item(i)));
+        let _ = bar;
+    }
+
+    fn show_overflow(&mut self, bar: usize) {
+        if self.popup.kind == Some(PopupKind::Overflow) {
+            self.hide_popup();
+            return;
+        }
+        self.popup.bar = bar;
+        self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+    }
+
+    /// Sizes and places the pop-up above `spot`, then shows it (drawing happens in `view`).
+    fn set_popup(&mut self, kind: Option<PopupKind>, spot: Option<Spot>) {
+        let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
+        let s = self.scale(bar);
+        let Some(kind) = kind else {
+            self.hide_popup();
+            return;
+        };
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (cx, top) = match spot {
+            Some(sp) => {
+                let (x, y) = self.spot_screen(bar, sp);
+                (x, y)
+            }
+            None => (0, 0),
+        };
+        let Some(b) = self.bars.get(bar) else { return };
+        let area = b.screen.area;
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        let x = (cx - w / 2).clamp(area.left + 8, (area.right - 8 - w).max(area.left));
+        let top = if top == 0 { b.y } else { b.y.min(top) };
+        let y = top - h - (10.0 * s) as i32;
+        let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        if !same {
+            self.popup.x = x;
+            self.popup.y = y;
+            self.popup.w = w;
+            self.popup.h = h;
+            self.popup.hover = None;
+            // SAFETY: moves and shows our own window without activating it.
+            unsafe {
+                let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        }
+        self.popup.dirty = true;
+        crate::start_leave_timer(self.main);
+    }
+
+    pub fn hide_popup(&mut self) {
+        if self.popup.kind.is_none() {
+            return;
+        }
+        if let (Some((bar, Spot::Tray(n))), false) = (self.hover, self.qa) {
+            let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+            if let Some(icon) = icons.get(n) {
+                let (x, y) = self.spot_screen(bar, Spot::Tray(n));
+                tray::hover(icon, false, x, y);
+            }
+        }
+        self.popup.kind = None;
+        self.popup.hover = None;
+        crate::view::drop_thumbnails(&mut self.popup);
+        // SAFETY: hides our own window.
+        unsafe {
+            let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
+        }
+    }
+
+    /// A click in the pop-up.
+    pub fn popup_click(&mut self, spot: PopupSpot, press: Press) {
+        crate::log(&format!("popup click {spot:?} {press:?}"));
+        match (self.popup.kind.clone(), spot) {
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(n)) => {
+                if let Some((w, _)) = windows.get(n) {
+                    crate::log(&format!("action activate-window {n}"));
+                    crate::tasks::activate(*w);
+                    self.hide_popup();
+                }
+            }
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(n)) => {
+                if let Some((w, _)) = windows.get(n) {
+                    crate::log(&format!("action close-window {n}"));
+                    crate::tasks::close(*w);
+                }
+            }
+            (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
+                let hidden: Vec<tray::Icon> = self.tray.iter().filter(|t| !t.promoted).cloned().collect();
+                if let Some(icon) = hidden.get(n) {
+                    let r = self.popup.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
+                    let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + (r.y + r.h / 2.0) as i32);
+                    tray::click(icon, press, x, y);
+                    self.hide_popup();
+                }
+            }
+            _ => {}
+        }
+        self.popup.dirty = true;
+    }
+
+    /// Whether the pointer is off the dock it belongs to and off the pop-up.
+    pub fn pointer_left(&self) -> bool {
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| p.x >= x - m && p.x < x + w + m && p.y >= y - m && p.y < y + h + m;
+        let on_popup = inside(self.popup.x, self.popup.y, self.popup.w, self.popup.h + 14, 0);
+        let on_bar = self.bars.get(self.popup.bar).is_some_and(|b| inside(b.x, b.y, b.w, b.h, 0));
+        !on_popup && !on_bar
+    }
+
+    // ---------- Notification area and status ----------
+
+    pub fn tray_changed(&mut self) {
+        self.tray = tray::icons();
+        for icon in &self.tray {
+            let key = icon.picture_key();
+            if !self.gfx.has_raw(&key)
+                && let Some((w, h, px)) = tray::pixels(icon.hicon)
+            {
+                self.gfx.put_raw(&key, w, h, &px);
+            }
+        }
+        self.dirty_bars();
+        if self.popup.kind == Some(PopupKind::Overflow) {
+            self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+        }
+    }
+
+    pub fn status_tick(&mut self) {
+        let s = if self.qa { Status::qa() } else { Status::read() };
+        if s != self.status {
+            self.status = s;
+            self.dirty_bars();
+        }
+    }
+
+    pub fn wheel(&mut self, spot: Spot, delta: i32) {
+        if spot == Spot::Volume
+            && let Some(v) = status::nudge_volume(if delta > 0 { 2 } else { -2 })
+        {
+            self.status.volume = Some(v);
+            self.dirty_bars();
+        }
+    }
+
+    // ---------- Launcher ----------
+
+    pub fn toggle_launcher(&mut self, bar: Option<usize>) {
+        if self.launcher.open {
+            self.close_launcher();
+        } else {
+            self.open_launcher(bar);
+        }
+    }
+
+    pub fn open_launcher(&mut self, bar: Option<usize>) {
+        self.hide_popup();
+        let bar = bar.unwrap_or_else(|| self.bar_under_pointer());
+        let Some(b) = self.bars.get(bar) else { return };
+        let s = b.screen.scale;
+        let (w, h) = ((size::LAUNCHER_W * s) as i32, (size::LAUNCHER_H * s) as i32);
+        let area = b.screen.area;
+        let x = area.left + (area.right - area.left - w) / 2;
+        let y = (b.y - h - (12.0 * s) as i32).max(area.top + 8);
+        self.launcher.query.clear();
+        self.launcher.scroll = 0.0;
+        self.launcher.sel = 0;
+        self.launcher.scale = s;
+        (self.launcher.x, self.launcher.y, self.launcher.w, self.launcher.h) = (x, y, w, h);
+        self.launcher.open = true;
+        self.launcher.opened_at = now();
+        self.search();
+        if self.store.flag("autoHide") {
+            for i in 0..self.bars.len() {
+                self.place_bar(i);
+            }
+        }
+        crate::log("launcher open");
+        // SAFETY: shows our own window and gives it the keyboard.
+        unsafe {
+            let _ = SetWindowPos(self.launcher.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
+        }
+        crate::platform::focus(self.launcher.hwnd);
+        self.launcher.dirty = true;
+        crate::refresh_scan(self);
+    }
+
+    pub fn close_launcher(&mut self) {
+        if !self.launcher.open {
+            return;
+        }
+        self.launcher.open = false;
+        crate::log("launcher closed");
+        // SAFETY: hides our own window.
+        unsafe {
+            let _ = ShowWindow(self.launcher.hwnd, SW_HIDE);
+        }
+        if self.store.flag("autoHide") {
+            for i in 0..self.bars.len() {
+                self.place_bar(i);
+            }
+        }
+        crate::trim_soon(self.main);
+    }
+
+    fn bar_under_pointer(&self) -> usize {
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        self.bars.iter().position(|b| p.x >= b.screen.area.left && p.x < b.screen.area.right && p.y >= b.screen.area.top && p.y < b.screen.area.bottom).unwrap_or(0)
+    }
+
+    /// The launcher's rows for what is typed: search results, or (nothing typed) the apps
+    /// opened lately and then every app.
+    pub fn search(&mut self) {
+        let q = self.launcher.query.clone();
+        self.launcher.sections.clear();
+        if q.trim().is_empty() {
+            let mut rows = Vec::new();
+            let recent = self.recent();
+            for id in &recent {
+                if let Some(i) = self.entries.iter().position(|e| &e.app_id == id) {
+                    rows.push(app_row(&self.entries, i));
+                }
+                if rows.len() >= 6 {
+                    break;
+                }
+            }
+            if !rows.is_empty() {
+                self.launcher.sections.push((0, "Recent"));
+            }
+            self.launcher.sections.push((rows.len(), "All apps"));
+            for i in 0..self.entries.len() {
+                rows.push(app_row(&self.entries, i));
+            }
+            self.launcher.rows = rows;
+        } else {
+            self.launcher.rows = search::find(&q, &self.entries, &self.recent(), &self.web_search());
+        }
+        self.launcher.sel = 0;
+        self.launcher.scroll = 0.0;
+        self.launcher.dirty = true;
+    }
+
+    pub fn type_text(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
+        self.launcher.query.push(c);
+        self.search();
+    }
+
+    /// A key in the launcher. True when it was the launcher's.
+    pub fn launcher_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        let n = self.launcher.rows.len();
+        match vk {
+            0x1B => self.close_launcher(),
+            0x0D => self.run_row(self.launcher.sel, false),
+            0x26 => {
+                if self.launcher.sel > 0 {
+                    self.launcher.sel -= 1;
+                } else if n > 0 {
+                    self.launcher.sel = n - 1;
+                }
+                self.keep_selection_in_view();
+            }
+            0x28 | 0x09 => {
+                if n > 0 {
+                    self.launcher.sel = (self.launcher.sel + 1) % n;
+                }
+                self.keep_selection_in_view();
+            }
+            0x08 => {
+                if ctrl {
+                    let t = self.launcher.query.trim_end().to_owned();
+                    let cut = t.rfind(' ').map_or(0, |i| i + 1);
+                    self.launcher.query.truncate(cut);
+                } else {
+                    self.launcher.query.pop();
+                }
+                self.search();
+            }
+            0x56 if ctrl => {
+                let text = crate::platform::clipboard_text();
+                let line = text.lines().next().unwrap_or("").to_owned();
+                self.launcher.query.push_str(&line);
+                self.search();
+            }
+            _ => return false,
+        }
+        self.launcher.dirty = true;
+        true
+    }
+
+    fn keep_selection_in_view(&mut self) {
+        let s = self.launcher.scale;
+        let (top, bottom) = crate::view::row_span(&self.launcher, self.launcher.sel, s);
+        let list_h = crate::view::list_height(&self.launcher, s);
+        if top < self.launcher.scroll {
+            self.launcher.scroll = top;
+        } else if bottom > self.launcher.scroll + list_h {
+            self.launcher.scroll = bottom - list_h;
+        }
+    }
+
+    pub fn scroll_launcher(&mut self, delta: f32) {
+        let s = self.launcher.scale;
+        let max = (crate::view::content_height(&self.launcher, s) - crate::view::list_height(&self.launcher, s)).max(0.0);
+        self.launcher.scroll = (self.launcher.scroll - delta * 0.6 * s).clamp(0.0, max);
+        self.launcher.dirty = true;
+    }
+
+    /// Opens a launcher row (Enter or a click).
+    pub fn run_row(&mut self, r: usize, admin: bool) {
+        let Some(f) = self.launcher.rows.get(r).cloned() else { return };
+        crate::log(&format!("launcher run {} ({})", f.name, f.kind.label()));
+        if f.kind == Kind::Sum {
+            let value = f.name.rsplit("= ").next().unwrap_or("").to_owned();
+            crate::log(&format!("action copy {value}"));
+            if !self.qa {
+                crate::platform::set_clipboard_text(&value);
+            }
+            self.close_launcher();
+            return;
+        }
+        self.close_launcher();
+        if f.kind == Kind::App
+            && let Launch::AppId(id) = &f.launch
+        {
+            self.remember(id);
+        }
+        apps::launch(&f.launch, admin);
+    }
+
+    pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {
+        let Some(f) = self.launcher.rows.get(r).cloned() else { return };
+        let mut m = vec![line(cmd::ADMIN, "Run as administrator")];
+        if let Some(e) = f.entry {
+            let pinned = self.pins.iter().any(|p| p.app_id.as_deref() == Some(self.entries[e].app_id.as_str()));
+            m.insert(0, line(cmd::PIN, if pinned { "Unpin from dock" } else { "Pin to dock" }));
+            if self.entries[e].exe.is_some() {
+                m.push(line(cmd::LOCATION, "Open file location"));
+            }
+        }
+        let owner = self.launcher.hwnd;
+        self.open_menu(owner, x, y, m, MenuOn::LauncherRow(r));
+    }
+
+    pub fn power_menu(&mut self, x: i32, y: i32) {
+        use crate::platform::Power;
+        let m = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].iter().enumerate().map(|(n, p)| line(cmd::POWER + n as u32, p.name())).collect();
+        let owner = self.launcher.hwnd;
+        self.open_menu(owner, x, y, m, MenuOn::Power);
+    }
+
+    // ---------- QA ----------
+
+    /// What the QA run reads after each step.
+    pub fn state(&self) -> Value {
+        let items: Vec<Value> = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| json!({ "name": it.name, "pinned": it.pin.is_some(), "windows": it.windows.len(), "active": self.active_window(i).is_some(), "flashing": self.flashing(i), "icon": self.icon_of(&it.icon_key).is_some() }))
+            .collect();
+        let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();
+        let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
+        let popup = match &self.popup.kind {
+            None => Value::Null,
+            Some(PopupKind::Label(t)) => json!({ "label": t }),
+            Some(PopupKind::Previews { windows, .. }) => json!({ "previews": windows.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>() }),
+            Some(PopupKind::Overflow) => json!({ "overflow": self.tray.iter().filter(|t| !t.promoted).count() }),
+        };
+        let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
+        json!({
+            "items": items,
+            "tray": tray,
+            "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
+            "popup": popup,
+            "menu": menu,
+            "bars": self.bars.len(),
+            "frames": self.frames,
+            "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
+        })
+    }
+}
+
+fn app_row(entries: &[Entry], i: usize) -> Found {
+    Found { name: entries[i].name.clone(), kind: Kind::App, launch: Launch::AppId(entries[i].app_id.clone()), entry: Some(i), glyph: "app" }
+}
+
+/// Whether a window covers its whole screen (a full-screen game or video).
+fn covers_screen(h: HWND) -> bool {
+    let class = crate::tasks::class_of(h);
+    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd") || class.starts_with("Glassbar") {
+        return false;
+    }
+    let mut r = RECT::default();
+    // SAFETY: reads into a local.
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return false;
+    }
+    glass::screen_of_window(h).is_some_and(|s| r.left <= s.area.left && r.top <= s.area.top && r.right >= s.area.right && r.bottom >= s.area.bottom)
+}
+
+/// The full date, as Windows writes it for this user ("Tuesday, December 15, 2026").
+fn long_date() -> String {
+    use windows::Win32::Globalization::{DATE_LONGDATE, GetDateFormatEx};
+    let mut d = [0u16; 128];
+    // SAFETY: writes into a local buffer of the given size.
+    let n = unsafe { GetDateFormatEx(None, DATE_LONGDATE, None, None, Some(&mut d), None) };
+    String::from_utf16_lossy(&d[..(n.max(1) - 1) as usize])
+}
+
+/// Opens Explorer with a program's file selected.
+fn open_location(exe: &str) {
+    crate::log(&format!("action location {exe}"));
+    if !crate::qa() {
+        crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
+    }
+}
+
+/// The files an app opened lately (its jump list's Recent), as (name, path).
+fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::Common::IObjectArray;
+    use windows::Win32::UI::Shell::*;
+    let Some(id) = app_id else { return Vec::new() };
+    if crate::qa() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // SAFETY: COM objects created and released here; strings copied before they are freed.
+    unsafe {
+        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
+        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
+            return out;
+        }
+        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
+        let n = arr.GetCount().unwrap_or(0);
+        for i in 0..n {
+            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
+            let text = |k: SIGDN| -> Option<String> {
+                let p = item.GetDisplayName(k).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            };
+            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
+                out.push((name, path));
+            }
+        }
+    }
+    out
+}
+
+/// Shows a native menu and waits for a pick (0 for none).
+fn track_menu(owner: HWND, x: i32, y: i32, lines: &[MenuLine]) -> u32 {
+    fn build(lines: &[MenuLine]) -> Option<HMENU> {
+        // SAFETY: a menu built here and destroyed by the caller (submenus with it).
+        unsafe {
+            let m = CreatePopupMenu().ok()?;
+            for l in lines {
+                let text = windows::core::HSTRING::from(l.text.replace('&', "&&"));
+                if l.cmd == 0 && l.sub.is_empty() {
+                    let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+                } else if !l.sub.is_empty() {
+                    if let Some(sub) = build(&l.sub) {
+                        let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &text);
+                    }
+                } else {
+                    let flags = MF_STRING | if l.checked { MF_CHECKED } else { MF_UNCHECKED };
+                    let _ = AppendMenuW(m, flags, l.cmd as usize, &text);
+                }
+            }
+            Some(m)
+        }
+    }
+    let Some(m) = build(lines) else { return 0 };
+    // SAFETY: the owner is ours; brought forward first so the menu closes when clicked off
+    // (and WM_NULL after, as Windows' menus need).
+    unsafe {
+        let _ = SetForegroundWindow(owner);
+        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN).0, x, y, owner, None);
+        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(m);
+        r.0 as u32
+    }
+}

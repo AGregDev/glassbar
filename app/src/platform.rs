@@ -1,0 +1,277 @@
+//! Small things Glassbar asks of Windows: bringing a window forward, opening things, shortcut
+//! targets, keys sent as if typed, the clipboard, power, processes.
+
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::Command;
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::*;
+
+/// Marks input Glassbar sends itself, so its own keyboard hook lets it through untouched.
+pub const GLASSBAR_MARK: usize = 0x6C61_7373;
+const NO_WINDOW: u32 = 0x0800_0000;
+
+/// Brings a window to the front, restoring it when minimized.
+pub fn focus(h: HWND) {
+    // SAFETY: Win32 calls on window handles; AttachThreadInput is undone before returning.
+    unsafe {
+        if !IsWindow(Some(h)).as_bool() {
+            return;
+        }
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let fg = GetForegroundWindow();
+        if fg == h {
+            let _ = BringWindowToTop(h);
+            return;
+        }
+        let fg_thread = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        // Tapping Alt lets a background process take the foreground.
+        keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
+        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+        let _ = AttachThreadInput(me, fg_thread, true);
+        let _ = SetForegroundWindow(h);
+        let _ = BringWindowToTop(h);
+        let _ = AttachThreadInput(me, fg_thread, false);
+        // A minimized window can be the foreground window and still not show: restore it
+        // once more now that it may be activated.
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+    }
+}
+
+/// Opens a file, folder, shortcut, program or URI as Explorer would (as administrator with
+/// `admin`, which shows Windows' consent prompt). `args` go to a program.
+pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
+    let file = HSTRING::from(target);
+    let params = args.map(HSTRING::from);
+    let verb = if admin { w!("runas") } else { PCWSTR::null() };
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: verb,
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: params.as_ref().map_or(PCWSTR::null(), |p| PCWSTR(p.as_ptr())),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    // SAFETY: the strings live until the call returns.
+    unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
+/// A shortcut's program (lower case) and app ID.
+pub fn read_link(path: &Path) -> (Option<String>, Option<String>) {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    // SAFETY: COM objects created and released here; strings copied before they are freed.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return (None, None) };
+        let Ok(file) = link.cast::<IPersistFile>() else { return (None, None) };
+        if file.Load(&HSTRING::from(path.as_os_str()), STGM_READ).is_err() {
+            return (None, None);
+        }
+        let mut buf = [0u16; 1024];
+        let exe = link.GetPath(&mut buf, std::ptr::null_mut(), SLGP_RAWPATH.0 as u32).ok().map(|_| {
+            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            String::from_utf16_lossy(&buf[..n])
+        });
+        let exe = exe.filter(|e| e.to_lowercase().ends_with(".exe")).map(|e| expand(&e).to_lowercase());
+        let aumid = link.cast::<IPropertyStore>().ok().and_then(|store| {
+            let v = store.GetValue(&PKEY_AppUserModel_ID).ok()?;
+            let p = PropVariantToStringAlloc(&v).ok()?;
+            let s = p.to_string().ok();
+            CoTaskMemFree(Some(p.0 as _));
+            s.filter(|s| !s.is_empty())
+        });
+        (exe, aumid)
+    }
+}
+
+/// Expands `%VARIABLES%` in a path.
+fn expand(s: &str) -> String {
+    use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
+    let src = HSTRING::from(s);
+    let mut buf = [0u16; 1024];
+    // SAFETY: writes into a local buffer of the given size.
+    let n = unsafe { ExpandEnvironmentStringsW(&src, Some(&mut buf)) } as usize;
+    if n == 0 || n > buf.len() { s.to_owned() } else { String::from_utf16_lossy(&buf[..n - 1]) }
+}
+
+/// Presses a key combination as if typed (`keys` go down in order, then up in reverse).
+/// Marked as Glassbar's, so its own keyboard hook lets it through.
+pub fn press(keys: &[VIRTUAL_KEY]) {
+    let ext = |k: VIRTUAL_KEY| matches!(k, VK_LWIN | VK_RWIN | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_DELETE);
+    let mut inputs: Vec<INPUT> = Vec::new();
+    let key = |k: VIRTUAL_KEY, up: bool| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: k,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) } | if ext(k) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: GLASSBAR_MARK,
+            },
+        },
+    };
+    for k in keys {
+        inputs.push(key(*k, false));
+    }
+    for k in keys.iter().rev() {
+        inputs.push(key(*k, true));
+    }
+    // SAFETY: the array lives on the stack for the call.
+    unsafe {
+        SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// The clipboard's text (empty when it holds none).
+pub fn clipboard_text() -> String {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let mut out = String::new();
+    // SAFETY: the clipboard is opened and closed here; the locked text is NUL-terminated and
+    // copied before the lock is released.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return out;
+        }
+        if let Ok(h) = GetClipboardData(CF_UNICODETEXT) {
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if !p.is_null() {
+                let mut n = 0;
+                while n < 8192 && *p.add(n) != 0 {
+                    n += 1;
+                }
+                out = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+                let _ = GlobalUnlock(g);
+            }
+        }
+        let _ = CloseClipboard();
+    }
+    out
+}
+
+/// Puts text on the clipboard.
+pub fn set_clipboard_text(text: &str) {
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the buffer is sized for the text and its NUL; once set, the clipboard owns it.
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(g) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
+            let p = GlobalLock(g) as *mut u16;
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+                let _ = GlobalUnlock(g);
+                let _ = SetClipboardData(CF_UNICODETEXT, Some(HANDLE(g.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+/// Hands unused memory pages back to Windows.
+pub fn trim_working_set() {
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: plain call on our own process.
+    unsafe {
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+/// Whether a program with this file name runs in a process other than `except`.
+pub fn running_except(name: &str, except: u32) -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    // SAFETY: a process snapshot read into a local entry, closed before returning.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = false;
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                if e.th32ProcessID != except && String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case(name) {
+                    found = true;
+                    break;
+                }
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        found
+    }
+}
+
+// ---------- Power ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Power {
+    Lock,
+    SignOut,
+    Sleep,
+    Restart,
+    ShutDown,
+}
+
+impl Power {
+    pub fn name(self) -> &'static str {
+        match self {
+            Power::Lock => "Lock",
+            Power::SignOut => "Sign out",
+            Power::Sleep => "Sleep",
+            Power::Restart => "Restart",
+            Power::ShutDown => "Shut down",
+        }
+    }
+}
+
+/// Locks, signs out, sleeps, restarts or shuts down. A QA run only logs it.
+pub fn power(p: Power) {
+    crate::log(&format!("action power {}", p.name()));
+    if crate::qa() {
+        return;
+    }
+    use windows::Win32::System::Power::SetSuspendState;
+    use windows::Win32::System::Shutdown::{EWX_LOGOFF, ExitWindowsEx, LockWorkStation, SHUTDOWN_REASON};
+    // SAFETY: plain calls; Windows decides whether each is allowed.
+    unsafe {
+        match p {
+            Power::Lock => {
+                let _ = LockWorkStation();
+            }
+            Power::SignOut => {
+                let _ = ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0));
+            }
+            Power::Sleep => {
+                let _ = SetSuspendState(false, false, false);
+            }
+            Power::Restart | Power::ShutDown => {
+                // As Start does: shutting down keeps fast startup (/hybrid), restarting does not.
+                let args: &[&str] = if p == Power::ShutDown { &["/s", "/hybrid", "/t", "0"] } else { &["/r", "/t", "0"] };
+                let _ = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).spawn();
+            }
+        }
+    }
+}

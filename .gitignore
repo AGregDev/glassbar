@@ -1,0 +1,6 @@
+target/
+shots/
+dist/
+assets/blender/out/
+*.log
+.claude/settings.local.json
