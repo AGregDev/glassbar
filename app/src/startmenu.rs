@@ -117,7 +117,49 @@ unsafe fn encode_png(hbm: windows::Win32::Graphics::Gdi::HBITMAP, out: &Path) ->
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let bmp = wic.CreateBitmapFromHBITMAP(hbm, windows::Win32::Graphics::Gdi::HPALETTE::default(), WICBitmapUsePremultipliedAlpha)?;
+        let bmp = fill_frame(&wic, bmp).unwrap_or_else(|b| b);
         write_png(&wic, &bmp, out)
+    }
+}
+
+/// The shell gives a program with no large icon its small one centred in an empty 256 px
+/// square, which then draws small and blurry in the dock. Crops the empty margin (keeping a
+/// square around the icon) and scales it back to the square's size; Err gives back the
+/// picture unchanged when it already fills it.
+unsafe fn fill_frame(wic: &IWICImagingFactory, bmp: IWICBitmap) -> std::result::Result<IWICBitmap, IWICBitmap> {
+    // SAFETY: WIC objects owned here; the pixel buffer is sized from the bitmap's size.
+    unsafe {
+        let (mut w, mut h) = (0u32, 0u32);
+        if bmp.GetSize(&mut w, &mut h).is_err() || w < 64 || w != h {
+            return Err(bmp);
+        }
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        if bmp.CopyPixels(std::ptr::null(), w * 4, &mut px).is_err() {
+            return Err(bmp);
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                if px[((y * w + x) * 4 + 3) as usize] > 8 {
+                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+                }
+            }
+        }
+        let side = (x1.saturating_sub(x0)).max(y1.saturating_sub(y0));
+        if side == 0 || side * 10 > w * 7 {
+            return Err(bmp);
+        }
+        // A square around the icon's middle, with a little room (icons keep some margin).
+        let side = (side * 9 / 8).min(w);
+        let (cx, cy) = ((x0 + x1) / 2, (y0 + y1) / 2);
+        let left = cx.saturating_sub(side / 2).min(w - side);
+        let top = cy.saturating_sub(side / 2).min(h - side);
+        let Ok(crop) = wic.CreateBitmapFromSourceRect(&bmp, left, top, side, side) else { return Err(bmp) };
+        let Ok(scaler) = wic.CreateBitmapScaler() else { return Err(bmp) };
+        if scaler.Initialize(&crop, w, h, WICBitmapInterpolationModeHighQualityCubic).is_err() {
+            return Err(bmp);
+        }
+        wic.CreateBitmapFromSource(&scaler, WICBitmapCacheOnLoad).map_err(|_| bmp)
     }
 }
 
@@ -205,7 +247,7 @@ pub fn scan(cache: &Path) -> usize {
     let list: Vec<Value> = apps
         .iter()
         .map(|(name, id, exe)| {
-            let png: PathBuf = icons.join(format!("app-{}.png", hash(id)));
+            let png: PathBuf = icons.join(format!("app2-{}.png", hash(id)));
             let icon = save_icon(&format!("shell:AppsFolder\\{id}"), &png).then(|| png.to_string_lossy().to_string());
             let mut entry = json!({ "name": name, "appId": id, "icon": icon });
             if let Some(exe) = exe {

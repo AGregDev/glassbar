@@ -271,9 +271,34 @@ pub struct Icons {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Sofa (github.com/AGregDev/sofa), the couch home screen, where its setup installs it.
+pub fn sofa_exe(qa: bool) -> Option<PathBuf> {
+    if qa {
+        return Some(PathBuf::from(r"C:\QA\Sofa\Sofa.exe"));
+    }
+    let exe = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("Sofa").join("Sofa.exe");
+    exe.is_file().then_some(exe)
+}
+
+/// Whether a window's program is Sofa.
+pub fn is_sofa(exe: &str) -> bool {
+    Path::new(exe).file_name().is_some_and(|n| n.eq_ignore_ascii_case("sofa.exe"))
+}
+
+/// Deletes icons saved by earlier versions (before they were cropped to fill their square).
+pub fn drop_old_icons(cache: &Path) {
+    let Ok(dir) = std::fs::read_dir(cache.join("icons")) else { return };
+    for f in dir.flatten() {
+        let name = f.file_name().to_string_lossy().into_owned();
+        if name.starts_with("dock-") || name.starts_with("app-") {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
+}
+
 /// The PNG an icon is saved as.
 pub fn icon_file(cache: &Path, key: &str) -> PathBuf {
-    cache.join("icons").join(format!("dock-{}.png", hash(key)))
+    cache.join("icons").join(format!("dock2-{}.png", hash(key)))
 }
 
 impl Icons {

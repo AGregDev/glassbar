@@ -90,8 +90,8 @@ function Fingerprint {
 # Messages (WM_APP + n, as main.rs numbers them) and the dock's spot codes (ui::Spot).
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
-        Desktop = 0x8000 + 70; Flash = 0x8000 + 81 }
-$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Tray = 2000 }
+        Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
+$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11 }
 $PopupAs = @{ Tile = 3; Slider = 4; Month = 5 }
@@ -237,7 +237,28 @@ Mark; Main-Post $M.Click $mi $Press.Middle
 Check 'D9 middle click opens a new window' (Logged 'action launch')
 Mark; Main-Post $M.Click $mi $Press.CtrlShift
 Check 'D10 Ctrl+Shift+click runs as administrator' (Logged 'action launch-admin')
+$s = State
+Mark; Main-Post $M.Click $Spot.Sofa $Press.Left
+Check 'D11 the Sofa button opens Sofa' ($s.sofa.shown -and (Logged 'action launch.*Sofa\.exe'))
 
+# The liquid drop: it sits on the button under the pointer, stretches on its way to the next
+# one (its two edges on springs of their own), settles there, squashes while pressed, and goes.
+Main-Post $M.Hover 0 0 900
+$s0 = State
+Check 'D12 the drop sits on the button under the pointer' ($s0.lens.on -eq 1 -and $s0.lens.w -gt 20) ($s0.lens | ConvertTo-Json -Compress)
+Main-Post $M.Hover 1 0 70
+$s1 = State
+Check 'D13 moving to another button, it stretches like liquid' ($s1.lens.w -gt $s0.lens.w * 1.3) ("at rest $($s0.lens.w) px, on its way $($s1.lens.w) px")
+Start-Sleep -Milliseconds 900
+$s2 = State
+Check 'D14 and settles there' ($s2.lens.x -gt $s0.lens.x + 40 -and [math]::Abs($s2.lens.w - $s0.lens.w) -le 1) ($s2.lens | ConvertTo-Json -Compress)
+Main-Post $M.Point 1 0 900
+$s = State
+Check 'D15 pressing squashes it' ($s.lens.squash -gt 0.9) ($s.lens | ConvertTo-Json -Compress)
+Main-Post $M.Point 0 0 100
+Main-Post $M.Hover 9999 0 900
+$s = State
+Check 'D16 it goes when the pointer leaves' ($s.lens.on -eq 0 -and $s.lens.squash -lt 0.05) ($s.lens | ConvertTo-Json -Compress)
 # Previews: hover, then close one window from its preview.
 Main-Post $M.Hover $ni 0 600
 $s = State
@@ -380,10 +401,11 @@ Main-Post $M.Cmd $Cmd.AutoHide
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.Google
 $set = (Get-Content $json -Raw | ConvertFrom-Json).settings
-Check 'C2 settings are saved' ($set.autoHide -eq $true -and $set.webSearch -match 'google')
+# Auto-hide is on by default: the first toggle turns it off.
+Check 'C2 settings are saved' ($set.autoHide -eq $false -and $set.webSearch -match 'google')
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.AutoHide
-Check 'C3 a setting turns back off' (-not (Get-Content $json -Raw | ConvertFrom-Json).settings.autoHide)
+Check 'C3 a setting turns back on' ((Get-Content $json -Raw | ConvertFrom-Json).settings.autoHide -eq $true)
 
 # ---------------------------------------------------------------- closing windows
 $s = State; $ni = Item-Index $s 'Notes'

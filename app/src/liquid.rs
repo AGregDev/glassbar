@@ -213,6 +213,127 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The pane's shape and light: a `w` x `h` rounded rectangle with corners of `radius` pixels.
+struct Pane {
+    hw: f32,
+    hh: f32,
+    r: f32,
+    h: f32,
+    /// The curved band along the edge, and how far it bends what is behind it.
+    band: f32,
+    bend: f32,
+    rim_w: f32,
+    s: f32,
+}
+
+/// One point of the pane.
+struct At {
+    /// How much of the pixel the pane covers (anti-aliased edge).
+    cover: f32,
+    /// The outward direction of the nearest edge.
+    nx: f32,
+    ny: f32,
+    /// 1 at the edge, 0 past the curved band.
+    t: f32,
+    /// How far outward the pane shows what is behind it.
+    off: f32,
+    /// The rim and sheen's light, 0 to 1.
+    light: f32,
+}
+
+impl Pane {
+    fn new(w: usize, h: usize, radius: f32, s: f32) -> Pane {
+        let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
+        Pane { hw, hh, r: radius.min(hh).min(hw), h: h as f32, band: (22.0 * s).min(hh * 0.95), bend: 26.0 * s, rim_w: 1.6 * s.max(1.0), s }
+    }
+
+    fn at(&self, px: f32, py: f32) -> Option<At> {
+        let (dx, dy) = (px - self.hw, py - self.hh);
+        let (qx, qy) = (dx.abs() - (self.hw - self.r), dy.abs() - (self.hh - self.r));
+        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - self.r;
+        let d = -outside;
+        let cover = (d + 0.5).clamp(0.0, 1.0);
+        if cover <= 0.0 {
+            return None;
+        }
+        let (nx, ny) = if qx > 0.0 && qy > 0.0 {
+            let l = (qx * qx + qy * qy).sqrt().max(1e-3);
+            (qx / l * dx.signum(), qy / l * dy.signum())
+        } else if qx > qy {
+            (dx.signum(), 0.0)
+        } else {
+            (0.0, dy.signum())
+        };
+        // Near the edge the pane is curved: it shows what lies a little beyond the edge.
+        let t = (1.0 - d / self.band).clamp(0.0, 1.0);
+        let off = t * t * self.bend;
+        // Light falls from the top left; its reflection shows on the top-left and bottom-right
+        // edges.
+        let (lx, ly) = (-0.62f32, -0.78f32);
+        let facing = nx * lx + ny * ly;
+        let lit = facing.max(0.0).powi(2) + 0.7 * (-facing).max(0.0).powi(2);
+        // A bright outer rim, and a fainter second one just inside it (the pane's far side).
+        let s = self.s;
+        let rim = (1.0 - smooth(0.0, self.rim_w, d)) * (0.22 + 0.78 * lit);
+        let inner = (1.0 - smooth(0.0, 1.2 * s, (d - 3.2 * s).abs())) * 0.22 * lit;
+        let glow = t.powi(2) * (0.05 + 0.12 * lit);
+        let sheen = 0.08 * (1.0 - py / self.h).powi(3);
+        let light = (rim + inner + glow + sheen).min(1.0);
+        Some(At { cover, nx, ny, t, off, light })
+    }
+}
+
+/// The pane's light alone (rim, glow, sheen), white with alpha, premultiplied: drawn over the
+/// live picture of what is behind the dock.
+pub fn light(w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {
+    let pane = Pane::new(w, h, radius, s);
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            if let Some(p) = pane.at(x as f32 + 0.5, y as f32 + 0.5) {
+                let a = (p.light * p.cover * 255.0).round() as u8;
+                out[(y * w + x) * 4..][..4].copy_from_slice(&[a, a, a, a]);
+            }
+        }
+    }
+    out
+}
+
+/// How far the pane (`w` x `h`) bends what is behind it, as a displacement map for Direct2D
+/// the pane's size. Red is the sideways shift and green the vertical one, 0.5 meaning none,
+/// `scale` pixels per full step.
+pub fn displacement(w: usize, h: usize, radius: f32, s: f32, scale: f32) -> Vec<u8> {
+    let (bw, bh, x, y) = (w, h, 0i32, 0i32);
+    // Opaque (alpha 255), so Direct2D reads the shifts as they are.
+    let mut out: Vec<u8> = (0..bw * bh * 4).map(|k| if k % 4 == 3 { 255 } else { 128 }).collect();
+    let pane = Pane::new(w, h, radius, s);
+    for row in 0..h {
+        let by = y + row as i32;
+        if by < 0 || by >= bh as i32 {
+            continue;
+        }
+        for col in 0..w {
+            let bx = x + col as i32;
+            if bx < 0 || bx >= bw as i32 {
+                continue;
+            }
+            if let Some(p) = pane.at(col as f32 + 0.5, row as f32 + 0.5) {
+                let o = (by as usize * bw + bx as usize) * 4;
+                let enc = |v: f32| ((0.5 + v / scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+                out[o + 2] = enc(p.nx * p.off);
+                out[o + 1] = enc(p.ny * p.off);
+            }
+        }
+    }
+    out
+}
+
+/// How far, at most, the pane bends what is behind it (pixels): the displacement map's scale
+/// is twice this.
+pub fn max_bend(s: f32) -> f32 {
+    26.0 * s
+}
+
 /// The dock's glass: a `w` x `h` window at screen point (`wx`, `wy`) with corners of `radius`
 /// pixels, as premultiplied BGRA rows.
 pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {
@@ -220,8 +341,6 @@ pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, 
     if w == 0 || h == 0 || b.w == 0 || b.h == 0 {
         return out;
     }
-    let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
-    let r = radius.min(hh).min(hw);
     // How bright the wallpaper is behind the dock: brighter wallpaper, darker glass, so white
     // text and icons stay readable.
     let mut lum = 0.0;
@@ -235,35 +354,13 @@ pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, 
     }
     let lum = if n > 0.0 { lum / n } else { 0.3 };
     let keep = 0.90 - 0.36 * lum;
-    // The curved band along the edge, and how far it bends what is behind it.
-    let band = (22.0 * s).min(hh * 0.95);
-    let bend = 26.0 * s;
-    let rim_w = 1.6 * s.max(1.0);
-    // Light falls from the top left; its reflection shows on the top-left and bottom-right edges.
-    let (lx, ly) = (-0.62f32, -0.78f32);
+    let pane = Pane::new(w, h, radius, s);
     for y in 0..h {
         for x in 0..w {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let (dx, dy) = (px - hw, py - hh);
-            let (qx, qy) = (dx.abs() - (hw - r), dy.abs() - (hh - r));
-            let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
-            let d = -outside;
-            let cover = (d + 0.5).clamp(0.0, 1.0);
-            if cover <= 0.0 {
-                continue;
-            }
-            // The outward direction of the nearest edge.
-            let (nx, ny) = if qx > 0.0 && qy > 0.0 {
-                let l = (qx * qx + qy * qy).sqrt().max(1e-3);
-                (qx / l * dx.signum(), qy / l * dy.signum())
-            } else if qx > qy {
-                (dx.signum(), 0.0)
-            } else {
-                (0.0, dy.signum())
-            };
-            // Near the edge the pane is curved: it shows what lies a little beyond the edge.
-            let t = (1.0 - d / band).clamp(0.0, 1.0);
-            let off = t * t * bend;
+            let Some(p) = pane.at(px, py) else { continue };
+            let cover = p.cover;
+            let (nx, ny, off, t) = (p.nx, p.ny, p.off, p.t);
             // Light of different colours bends a little differently: a faint fringe at the edge.
             let fringe = 1.0 + 0.10 * t;
             let (sx, sy) = (wx as f32 + px, wy as f32 + py);
@@ -272,14 +369,7 @@ pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, 
             let blue = sample(b, sx + nx * off / fringe, sy + ny * off / fringe);
             let mut c = [red[0], mid[1], blue[2]];
             let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-            let facing = nx * lx + ny * ly;
-            let lit = facing.max(0.0).powi(2) + 0.7 * (-facing).max(0.0).powi(2);
-            // A bright outer rim, and a fainter second one just inside it (the pane's far side).
-            let rim = (1.0 - smooth(0.0, rim_w, d)) * (0.22 + 0.78 * lit);
-            let inner = (1.0 - smooth(0.0, 1.2 * s, (d - 3.2 * s).abs())) * 0.22 * lit;
-            let glow = t.powi(2) * (0.05 + 0.12 * lit);
-            let sheen = 0.08 * (1.0 - py / h as f32).powi(3);
-            let light = (rim + inner + glow + sheen).min(1.0);
+            let light = p.light;
             for v in &mut c {
                 // Richer colour, toned down, then lit.
                 let sat = (l + (*v - l) * 1.45).clamp(0.0, 1.0);

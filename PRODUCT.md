@@ -18,10 +18,16 @@ each screen. It does what the taskbar does, faster, and nothing else.
   broken with the taskbar hidden, so Glassbar has its own: Wi-Fi, Bluetooth, volume, brightness,
   now playing, capture, Settings and power; the time, date and month. Everything deeper links to
   Windows Settings.
-- **Liquid glass.** The dock's glass is drawn from the wallpaper behind it (blur, bent edges, a
-  rim of light) with smooth corners; the panels use the system blur with Windows' own corners.
+- **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
+  bottom under the dock, or the Windows key, brings it up.
+- **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
+  a rim of light, smooth corners). The button under the pointer sits in a drop of liquid glass
+  that flows between buttons with weight: it stretches, thins, overshoots and squashes. Without the live picture it uses the wallpaper. The panels
+  use the system blur with Windows' own corners.
+- **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
 - **Small and quiet.** One native executable, no web engine, no background services, no
-  telemetry. Under 60 MB of memory, no CPU at rest.
+  telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
+  the dock is up.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
   crashes (a guard process restores it).
 

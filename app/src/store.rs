@@ -13,7 +13,7 @@ pub struct Store {
 fn defaults() -> Map<String, Value> {
     let v = json!({
         "settings": {
-            "autoHide": false,
+            "autoHide": true,
             "allDisplays": true,
             "launchAtLogin": true,
             "webSearch": "https://www.bing.com/search?q=%s"
@@ -135,7 +135,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("glassbar.json"), "{ not json").unwrap();
         let s = Store::open(&dir);
-        assert!(!s.flag("autoHide"));
+        assert!(s.flag("autoHide"), "the defaults, as for a first start");
         assert!(dir.join("glassbar.json.unreadable").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -71,6 +71,9 @@ const WM_QA_WHEEL: u32 = 0x8000 + 67;
 const WM_QA_ROW: u32 = 0x8000 + 68;
 const WM_QA_WINNUM: u32 = 0x8000 + 69;
 const WM_QA_DESKTOP: u32 = 0x8000 + 70;
+/// QA: a button held down on the first dock (w = 1) or let go (w = 0): the liquid drop
+/// squashes.
+const WM_QA_POINT: u32 = 0x8000 + 71;
 /// Stand-in programs: their tray icon's callback, and "flash now".
 const WM_STANDIN_TRAY: u32 = 0x8000 + 80;
 const WM_STANDIN_FLASH: u32 = 0x8000 + 81;
@@ -86,6 +89,8 @@ const T_TRIM: usize = 6;
 const T_RAISE: usize = 7;
 const T_ANIM: usize = 8;
 const T_PANEL: usize = 9;
+const T_SLIDE: usize = 10;
+const T_BEHIND: usize = 11;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -95,6 +100,7 @@ static MAIN: AtomicIsize = AtomicIsize::new(0);
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static DRAW_PENDING: Cell<bool> = const { Cell::new(false) };
+    static BEHIND_TIMER: Cell<bool> = const { Cell::new(false) };
     static SCANNING: Cell<bool> = const { Cell::new(false) };
     static SCANNED_AT: Cell<f64> = const { Cell::new(-1e9) };
     static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
@@ -145,6 +151,16 @@ fn kill_timer(hwnd: HWND, id: usize) {
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
+}
+
+/// Auto-hide: checks soon whether the docks can go away (a panel or menu closed).
+pub fn autohide_soon(main: HWND) {
+    set_timer(main, T_AUTOHIDE, 250);
+}
+
+/// Auto-hide: steps the docks' slide up or down.
+pub fn start_slide_timer(main: HWND) {
+    set_timer(main, T_SLIDE, 10);
 }
 
 /// While a panel is open: watches for a click anywhere else, which closes it.
@@ -258,9 +274,130 @@ fn draw_all(app: &mut App) {
     }
 }
 
-/// Makes dock `i`'s glass picture again when the dock moved or changed size (or the wallpaper
-/// changed: its backdrop was dropped).
+/// Whether the docks show what is really behind them (desktop duplication). QA runs use the
+/// wallpaper, so screenshots of the dock stay the same from run to run, unless `--live-glass`.
+fn live_glass(qa: bool) -> bool {
+    !qa || std::env::args().any(|a| a == "--live-glass")
+}
+
+/// Debugging the look (`GLASSBAR_GLASS_SHOT=1`): the dock can be captured, and its live glass
+/// keeps the first picture (else it would show itself).
+fn glass_shot() -> bool {
+    std::env::var_os("GLASSBAR_GLASS_SHOT").is_some()
+}
+
+/// The strip of screen a dock's live glass is made from: the dock and a little around it (the
+/// edges bend what lies just beyond them, the blur reaches a little further), down to the
+/// bottom (where it slides). Opened again when the dock changes size.
+fn behind_band(b: &ui::Bar) -> RECT {
+    let a = b.screen.area;
+    let reach = (48.0 * b.screen.scale) as i32;
+    RECT { left: (b.x - reach).max(a.left), top: (b.y - reach).max(a.top), right: (b.x + b.w + reach).min(a.right), bottom: (b.y + b.h + reach).min(a.bottom).max(b.y + 1) }
+}
+
+/// Opens dock `i`'s live picture of what is behind it, if it has none (at most every 3 s
+/// after a failure: a locked screen, a display change).
+fn open_behind(app: &mut App, i: usize) {
+    let b = &app.bars[i];
+    if !live_glass(app.qa) || b.h == 0 || b.shown <= 0.0 || b.covered {
+        return;
+    }
+    let band = behind_band(&app.bars[i]);
+    let b = &mut app.bars[i];
+    if b.behind.as_ref().is_some_and(|x| x.band != band) {
+        b.behind = None;
+        b.behind_tried = -1e9;
+    }
+    if b.behind.is_some() || now() - b.behind_tried < 3000.0 {
+        return;
+    }
+    b.behind_tried = now();
+    let area = b.screen.area;
+    b.behind = app.gfx.behind_open(area, band);
+    if app.bars[i].behind.is_some() {
+        log("live glass on");
+        let b = &mut app.bars[i];
+        if let Some(x) = b.behind.as_mut() {
+            let _ = app.gfx.behind_poll(x);
+        }
+    } else {
+        log("live glass unavailable: using the wallpaper");
+    }
+}
+
+/// While a dock with live glass is up: looks for a new picture of what is behind it.
+pub fn start_behind_timer(main: HWND) {
+    if !BEHIND_TIMER.get() {
+        BEHIND_TIMER.set(true);
+        set_timer(main, T_BEHIND, 66);
+    }
+}
+
+/// One look at what is behind each dock that is up. False when no dock needs looking.
+fn poll_behind(app: &mut App) -> bool {
+    let mut any = false;
+    for i in 0..app.bars.len() {
+        let b = &mut app.bars[i];
+        if b.shown <= 0.0 || b.covered {
+            continue;
+        }
+        let Some(x) = b.behind.as_mut() else { continue };
+        if x.has_frame && glass_shot() {
+            // The picture is kept: the dock may now be captured (for checking its look).
+            // SAFETY: a display setting on our own window.
+            unsafe {
+                let _ = SetWindowDisplayAffinity(b.hwnd, WDA_NONE);
+            }
+            continue;
+        }
+        any = true;
+        match app.gfx.behind_poll(x) {
+            Ok(true) => b.dirty = true,
+            Ok(false) => {}
+            Err(e) => {
+                log(&format!("live glass lost: {e}"));
+                b.behind = None;
+                b.behind_tried = now();
+                b.dirty = true;
+            }
+        }
+    }
+    any
+}
+
+/// Makes dock `i`'s glass: the light and bend maps for the live glass, or, without it, the
+/// glass picture from the wallpaper.
 fn make_liquid(app: &mut App, i: usize) {
+    open_behind(app, i);
+    let waiting = app.bars[i].behind.as_ref().is_some_and(|x| !x.has_frame);
+    if waiting && app.bars[i].shown > 0.0 {
+        // The first picture comes with the screen's next frame.
+        start_behind_timer(app.main);
+    }
+    if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
+        let b = &mut app.bars[i];
+        let (w, h) = (b.w.max(1), b.h.max(1));
+        if b.maps_at != (w, h) || !app.gfx.has_raw(&format!("light:{i}")) {
+            b.maps_at = (w, h);
+            let s = b.screen.scale;
+            let r = view::DOCK_R * s;
+            let (wu, hu) = (w as usize, h as usize);
+            let light = liquid::light(wu, hu, r, s);
+            let bend = liquid::displacement(wu, hu, r, s, 2.0 * liquid::max_bend(s) + 2.0);
+            app.gfx.put_raw(&format!("light:{i}"), w as u32, h as u32, &light);
+            app.gfx.put_raw(&format!("bend:{i}"), w as u32, h as u32, &bend);
+        }
+        if app.bars[i].shown > 0.0 && !glass_shot() {
+            start_behind_timer(app.main);
+        }
+        return;
+    }
+    make_wallpaper_glass(app, i);
+}
+
+/// Makes dock `i`'s glass picture from the wallpaper again when the dock moved or changed size
+/// (or the wallpaper changed: its backdrop was dropped).
+fn make_wallpaper_glass(app: &mut App, i: usize) {
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
@@ -282,7 +419,7 @@ fn make_liquid(app: &mut App, i: usize) {
     let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
     if a < bd.y || z > bd.y + bd.h as i32 {
         b.backdrop = None;
-        make_liquid(app, i);
+        make_wallpaper_glass(app, i);
         return;
     }
     let s = b.screen.scale;
@@ -383,7 +520,15 @@ fn make_bars(app: &mut App) {
         if appbar_on {
             appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
         }
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0) });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_at: (0, 0), drop_lr: (0.0, 0.0), drop_v: (0.0, 0.0), light_on: 0.0, squash: 0.0, squash_v: 0.0, lens_t: 0.0 });
+        // The dock is left out of screen captures, its own included: its glass shows what is
+        // behind it, not itself. (So screenshots don't show the dock either.)
+        if live_glass(app.qa) {
+            // SAFETY: a display setting on our own window.
+            unsafe {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
     }
     app.check_covered();
 }
@@ -570,10 +715,25 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 T_TRIM => {
                     kill_timer(app.main, T_TRIM);
                     if !app.launcher.open {
+                        // Every dock away (auto-hide, or covered): the graphics memory goes too.
+                        if app.popup.kind.is_none() && app.bars.iter().all(|b| b.shown <= 0.0 || b.covered) {
+                            app.gfx.release_glass();
+                        }
                         platform::trim_working_set();
                     }
                 }
                 T_RAISE => tray::raise(),
+                T_SLIDE => {
+                    if !app.slide_step() {
+                        kill_timer(app.main, T_SLIDE);
+                    }
+                }
+                T_BEHIND => {
+                    if !poll_behind(app) {
+                        kill_timer(app.main, T_BEHIND);
+                        BEHIND_TIMER.set(false);
+                    }
+                }
                 T_ANIM => {
                     kill_timer(app.main, T_ANIM);
                     app.dirty_bars();
@@ -695,6 +855,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 _ => tray::Press::Left,
             };
             app.click(bar, spot, press, l.0 == 1, l.0 == 3 || l.0 == 5, l.0 == 5);
+            Some(LRESULT(0))
+        }
+        WM_QA_POINT => {
+            app.press = (w.0 == 1).then(|| (0, app.hover.map_or(Spot::Launcher, |(_, sp)| sp), 0));
+            app.dirty_bars();
             Some(LRESULT(0))
         }
         WM_QA_HOVER => {
@@ -1332,6 +1497,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
     let store = store::Store::open(&data);
     let entries = apps::load_entries(&cache);
+    apps::drop_old_icons(&cache);
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
     let cache_for_media = cache.clone();
     let mut tracker = tasks::Tracker::default();
@@ -1371,6 +1537,8 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         media: media::Media::start(cache_for_media, main.0 as isize, !qa),
         playing: None,
         controls: Default::default(),
+        sofa: apps::sofa_exe(qa),
+        sofa_windows: Vec::new(),
     };
     if qa {
         // A made-up track: a QA run never controls the real players.

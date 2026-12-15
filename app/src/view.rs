@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -36,7 +36,6 @@ pub const TEXT: Color = Color(1.0, 1.0, 1.0, 0.95);
 pub const DIM: Color = Color(1.0, 1.0, 1.0, 0.62);
 pub const FAINT: Color = Color(1.0, 1.0, 1.0, 0.42);
 pub const HOVER: Color = Color(1.0, 1.0, 1.0, 0.10);
-const PRESSED: Color = Color(1.0, 1.0, 1.0, 0.06);
 const ACTIVE: Color = Color(1.0, 1.0, 1.0, 0.08);
 const SELECTED: Color = Color(1.0, 1.0, 1.0, 0.13);
 pub const LINE: Color = Color(1.0, 1.0, 1.0, 0.09);
@@ -66,6 +65,10 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
     let mut hits: Vec<(Spot, Rect)> = Vec::new();
     for spot in [Spot::Launcher, Spot::TaskView] {
         hits.push((spot, Rect::new(x, top, slot, slot)));
+        x += slot;
+    }
+    if app.sofa.is_some() {
+        hits.push((Spot::Sofa, Rect::new(x, top, slot, slot)));
         x += slot;
     }
     if !app.items.is_empty() {
@@ -116,15 +119,36 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let s = app.scale(i);
     let (w, h) = (app.bars[i].w as f32, app.bars[i].h as f32);
     let hits = app.bars[i].hits.clone();
-    app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
+    let b = &app.bars[i];
+    // The glass under everything: live (what is behind the dock) or from the wallpaper.
+    let glass = match b.behind.as_ref().filter(|x| x.has_frame) {
+        Some(live) => {
+            let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - live.band.top) as f32);
+            let scale = 2.0 * crate::liquid::max_bend(s) + 2.0;
+            match app.gfx.draw_behind(live, x, y, w, h, DOCK_R * s, 9.0 * s, &format!("bend:{i}"), scale) {
+                Ok(img) => img,
+                Err(e) => {
+                    crate::log(&format!("live glass draw: {e}"));
+                    None
+                }
+            }
+        }
+        None => {
+            app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
+            app.gfx.raw_image(&format!("liquid:{i}"))
+        }
+    };
+    draw_lens(app, i, glass, w, h, s);
+    if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
+        app.gfx.raw(&format!("light:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
+    }
     step_magnify(app, i);
-    let hover = app.hover.filter(|(b, _)| *b == i).map(|(_, sp)| sp);
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     let mut seps: Vec<f32> = Vec::new();
     let mut last_group = 0;
     for (spot, r) in &hits {
         let group = match spot {
-            Spot::Launcher | Spot::TaskView => 0,
+            Spot::Launcher | Spot::TaskView | Spot::Sofa => 0,
             Spot::Item(_) => 1,
             Spot::Media | Spot::MediaPlay => 3,
             _ => 2,
@@ -141,15 +165,8 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => app.popup.kind == Some(PopupKind::Control),
             _ => false,
         };
-        let bg = if pressed == Some(*spot) {
-            Some(PRESSED)
-        } else if hover == Some(*spot) {
-            Some(HOVER)
-        } else if active {
-            Some(ACTIVE)
-        } else {
-            None
-        };
+        // Hover and press show as the liquid drop (`draw_lens`); only what is open stays lit.
+        let bg = active.then_some(ACTIVE);
         let dragging = matches!(spot, Spot::Item(n) if app.drag.is_some() && app.items.get(*n).and_then(|it| it.pin) == app.drag);
         let grows = matches!(spot, Spot::Item(_));
         if let Some(c) = bg.filter(|_| !grows || pressed == Some(*spot)) {
@@ -175,6 +192,14 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
             draw_icon(app, "grid", centered(r, 20.0 * s), TEXT, s);
         }
         Spot::TaskView => draw_icon(app, "taskview", centered(r, 20.0 * s), TEXT, s),
+        Spot::Sofa => {
+            draw_icon(app, "sofa", centered(r, 20.0 * s), TEXT, s);
+            // Open: the same dot as an open app's.
+            if !app.sofa_windows.is_empty() {
+                let dot = Rect::new(r.x + r.w / 2.0 - 3.0 * s, r.bottom() - 4.0 * s, 6.0 * s, 3.0 * s);
+                app.gfx.fill(dot, Color(1.0, 1.0, 1.0, 0.55), 1.5 * s);
+            }
+        }
         Spot::Item(n) => {
             let Some(it) = app.items.get(n).cloned() else { return };
             // Magnified while the pointer is near: grows and lifts a little.
@@ -182,7 +207,12 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
             let side = size::ICON * s * m;
             let ir = centered(Rect::new(r.x, r.y - 3.0 * s - (m - 1.0) * 14.0 * s, r.w, r.h), side);
             let drawn = match app.icon_of(&it.icon_key).cloned() {
-                Some(path) => app.gfx.image(&path, ir, Fit::Contain, 0.0, 1.0).is_some(),
+                // Decoded once at the largest it is drawn (magnified, at this screen's scale: from
+                // the 256 px icons, sharp on 4K screens too), not again at each step of the zoom.
+                Some(path) => {
+                    let most = (size::ICON * s * 1.22).ceil();
+                    app.gfx.image_sized(&path, ir, (most, most), Fit::Contain, 0.0, 1.0).is_some()
+                }
                 None => false,
             };
             if !drawn {
@@ -277,6 +307,74 @@ pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f
     }
 }
 
+/// The liquid glass drop on the button under the pointer. Its two edges hang on springs of
+/// their own: moving to another button, the front edge runs ahead and the back one follows, so
+/// the drop stretches out like liquid (thinner while stretched), overshoots and settles. While a
+/// button is held it squashes flat and magnifies more, springing back when let go. `glass`: the
+/// glass just drawn, which the drop magnifies.
+fn draw_lens(app: &mut App, i: usize, glass: Option<windows::Win32::Graphics::Direct2D::ID2D1Image>, w: f32, h: f32, s: f32) {
+    let pressed = app.press.is_some_and(|(b, _, _)| b == i);
+    let target = app.hover.filter(|(b, _)| *b == i).and_then(|(_, sp)| app.bars[i].hits.iter().find(|(x, _)| *x == sp).map(|(_, r)| *r));
+    let t = crate::now();
+    let b = &mut app.bars[i];
+    let dt = ((t - b.lens_t) as f32).clamp(0.0, 50.0);
+    b.lens_t = t;
+    let shown = if target.is_some() { 1.0 } else { 0.0 };
+    let pad = 3.0 * s;
+    let goal = target.map(|r| (r.x + pad, r.right() - pad));
+    if let Some(g) = goal
+        && b.light_on <= 0.01
+    {
+        b.drop_lr = g;
+        b.drop_v = (0.0, 0.0);
+    }
+    // Springs, stepped in 4 ms slices. The edge on the side it moves to is quick and steady;
+    // the other is slower and bouncier.
+    let mut left = dt;
+    while left > 0.0 {
+        let d = left.min(4.0);
+        left -= d;
+        if let Some((gl, gr)) = goal {
+            let right_leads = (gl + gr) > (b.drop_lr.0 + b.drop_lr.1);
+            // (stiffness, damping) per ms: about 140 ms and 290 ms to arrive, the slow one bouncing.
+            let (quick, slow) = ((0.00048, 0.035), (0.00012, 0.011));
+            let (kl, cl) = if right_leads { slow } else { quick };
+            let (kr, cr) = if right_leads { quick } else { slow };
+            b.drop_v.0 += (kl * (gl - b.drop_lr.0) - cl * b.drop_v.0) * d;
+            b.drop_v.1 += (kr * (gr - b.drop_lr.1) - cr * b.drop_v.1) * d;
+            b.drop_lr.0 += b.drop_v.0 * d;
+            b.drop_lr.1 += b.drop_v.1 * d;
+        }
+        let aim = if pressed { 1.0 } else { 0.0 };
+        b.squash_v += (0.0016 * (aim - b.squash) - 0.022 * b.squash_v) * d;
+        b.squash += b.squash_v * d;
+    }
+    b.light_on += (shown - b.light_on) * (1.0 - (-dt / 60.0).exp());
+    let still = goal.is_none_or(|(gl, gr)| (gl - b.drop_lr.0).abs() < 0.3 && (gr - b.drop_lr.1).abs() < 0.3 && b.drop_v.0.abs() + b.drop_v.1.abs() < 0.003);
+    let squashed = (b.squash - if pressed { 1.0 } else { 0.0 }).abs() < 0.003 && b.squash_v.abs() < 0.0005;
+    if (b.light_on - shown).abs() < 0.01 && still && squashed {
+        b.light_on = shown;
+    } else {
+        app.animating = true;
+    }
+    let (on, (l, r), sq) = (b.light_on, b.drop_lr, b.squash.max(-0.4));
+    if on <= 0.01 {
+        return;
+    }
+    let rest_w = goal.map_or(r - l, |(gl, gr)| gr - gl).max(1.0);
+    let rest_h = target.map_or(size::SLOT * s, |t| t.h) - 2.0 * pad;
+    // Stretched out, it thins (a liquid keeps its volume); pressed, it spreads and flattens.
+    let stretch = ((r - l) / rest_w - 1.0).max(0.0);
+    let spread = 1.0 + 0.10 * sq;
+    let dw = (r - l).max(4.0) * spread;
+    let dh = rest_h / (1.0 + 0.55 * stretch) * (1.0 - 0.16 * sq) * (0.8 + 0.2 * on);
+    let cx = (l + r) / 2.0;
+    let shape = Rect::new(cx - dw / 2.0, h / 2.0 - dh / 2.0, dw, dh);
+    let corner = (dh / 2.0).min(16.0 * s);
+    if let Some(img) = glass {
+        app.gfx.lens(&img, Rect::new(0.0, 0.0, w, h), DOCK_R * s, shape, corner, 1.14 + 0.10 * sq, on);
+    }
+}
 /// Moves each button's magnification toward its target (the hovered button most, its
 /// neighbours a little), eased by time. Sets `app.animating` while anything still moves.
 fn step_magnify(app: &mut App, i: usize) {

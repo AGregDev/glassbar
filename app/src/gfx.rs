@@ -212,6 +212,59 @@ pub struct Gfx {
     decoder: Option<std::thread::JoinHandle<()>>,
     frame: u64,
     pub now: f64,
+    /// The liquid glass effects (blur, colour, bend), made on first use.
+    fx: Option<(ID2D1Effect, ID2D1Effect, ID2D1Effect, ID2D1Effect)>,
+}
+
+/// Live copy of a strip of one screen (desktop duplication), for the dock's glass.
+pub struct Behind {
+    dup: IDXGIOutputDuplication,
+    /// The screen's top-left corner on the desktop.
+    origin: (i32, i32),
+    /// The strip kept, in screen pixels.
+    pub band: RECT,
+    tex: ID3D11Texture2D,
+    bitmap: ID2D1Bitmap1,
+    /// A frame has been copied (the first after opening always is).
+    pub has_frame: bool,
+}
+
+/// Whether a duplicated frame changed anything inside `band` (screen-relative pixels).
+fn frame_touches(dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, band: &RECT) -> bool {
+    let n = info.TotalMetadataBufferSize;
+    if n == 0 {
+        return true;
+    }
+    let hit = |r: &RECT| r.left < band.right && r.right > band.left && r.top < band.bottom && r.bottom > band.top;
+    let mut rects = vec![RECT::default(); (n as usize / std::mem::size_of::<RECT>()) + 1];
+    let mut used = 0u32;
+    // SAFETY: buffers sized from the frame's metadata size.
+    unsafe {
+        if dup.GetFrameDirtyRects(n, rects.as_mut_ptr(), &mut used).is_err() {
+            return true;
+        }
+        if rects[..used as usize / std::mem::size_of::<RECT>()].iter().any(hit) {
+            return true;
+        }
+        let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); (n as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) + 1];
+        if dup.GetFrameMoveRects(n, moves.as_mut_ptr(), &mut used).is_err() {
+            return true;
+        }
+        moves[..used as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()].iter().any(|m| hit(&m.DestinationRect))
+    }
+}
+
+/// Sets an effect property from plain values.
+fn set_bytes<T: Copy>(fx: &ID2D1Effect, index: u32, kind: D2D1_PROPERTY_TYPE, v: &[T]) -> Result<()> {
+    // SAFETY: the slice is viewed as the bytes it is made of, for the length of the call.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v));
+        fx.SetValue(index, kind, bytes)
+    }
+}
+
+fn set_u32(fx: &ID2D1Effect, index: u32, v: u32) -> Result<()> {
+    set_bytes(fx, index, D2D1_PROPERTY_TYPE_ENUM, &[v])
 }
 
 /// Decoded pixels kept as bitmaps: icons are small, 32 MB is plenty.
@@ -298,6 +351,7 @@ impl Gfx {
                 decoder,
                 frame: 0,
                 now: 0.0,
+                fx: None,
             })
         }
     }
@@ -382,6 +436,150 @@ impl Gfx {
             self.layouts.retain(|_, (_, used)| frame - *used < 600);
         }
         Ok(())
+    }
+
+    // ---------- What is behind a window ----------
+
+    /// Starts duplicating the screen whose desktop rectangle is `area`, keeping the strip
+    /// `band` (screen pixels) of it. None when Windows' desktop duplication is not available
+    /// (another graphics adapter, a remote session): the caller falls back to the wallpaper.
+    pub fn behind_open(&self, area: RECT, band: RECT) -> Option<Behind> {
+        // SAFETY: DXGI/D3D objects created here and owned by the result.
+        unsafe {
+            let adapter = self.dxgi.GetAdapter().ok()?;
+            let mut i = 0;
+            while let Ok(out) = adapter.EnumOutputs(i) {
+                i += 1;
+                let Ok(d) = out.GetDesc() else { continue };
+                if d.DesktopCoordinates != area {
+                    continue;
+                }
+                let o1: IDXGIOutput1 = out.cast().ok()?;
+                let dup = o1.DuplicateOutput(&self.d3d).ok()?;
+                let (w, h) = ((band.right - band.left).max(1) as u32, (band.bottom - band.top).max(1) as u32);
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: w,
+                    Height: h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                let mut tex: Option<ID3D11Texture2D> = None;
+                self.d3d.CreateTexture2D(&desc, None, Some(&mut tex)).ok()?;
+                let tex = tex?;
+                let surface: IDXGISurface = tex.cast().ok()?;
+                let props = D2D1_BITMAP_PROPERTIES1 {
+                    // The desktop's alpha means nothing: drawn as opaque.
+                    pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                    bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                    colorContext: ManuallyDrop::new(None),
+                };
+                let bitmap = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props)).ok()?;
+                return Some(Behind { dup, origin: (area.left, area.top), band, tex, bitmap, has_frame: false });
+            }
+            None
+        }
+    }
+
+    /// Takes the screen's newest frame, if any, and copies the band out of it when something in
+    /// the band changed. Ok(true) when the copy changed; Err when the duplication was lost (a
+    /// display change, the secure desktop): open it again.
+    pub fn behind_poll(&mut self, b: &mut Behind) -> Result<bool> {
+        // SAFETY: the frame is released before returning; the copy stays inside both textures.
+        unsafe {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res: Option<IDXGIResource> = None;
+            if let Err(e) = b.dup.AcquireNextFrame(0, &mut info, &mut res) {
+                return if e.code() == DXGI_ERROR_WAIT_TIMEOUT { Ok(false) } else { Err(e) };
+            }
+            let band = RECT { left: b.band.left - b.origin.0, top: b.band.top - b.origin.1, right: b.band.right - b.origin.0, bottom: b.band.bottom - b.origin.1 };
+            let mut changed = false;
+            // Only the pointer moved (or the duplication's empty first frame): nothing new.
+            if info.LastPresentTime != 0 {
+                let touches = !b.has_frame || frame_touches(&b.dup, &info, &band);
+                if touches && let Some(src) = res.as_ref().and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
+                    let bx = D3D11_BOX { left: band.left.max(0) as u32, top: band.top.max(0) as u32, front: 0, right: band.right.max(0) as u32, bottom: band.bottom.max(0) as u32, back: 1 };
+                    self.d3d_context.CopySubresourceRegion(&b.tex, 0, 0, 0, 0, &src, 0, Some(&bx));
+                    b.has_frame = true;
+                    changed = true;
+                }
+            }
+            drop(res);
+            let _ = b.dup.ReleaseFrame();
+            Ok(changed)
+        }
+    }
+
+    /// Draws what is behind a window as liquid glass: blurred, richer in colour and toned down,
+    /// bent at the edges by the displacement map `map_key` (see `liquid::displacement`), cut to
+    /// a rounded rectangle with smooth edges. (`x`, `y`): the window's place in the band; the
+    /// map is the window's size.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_behind(&mut self, b: &Behind, x: f32, y: f32, w: f32, h: f32, radius: f32, blur: f32, map_key: &str, bend_scale: f32) -> Result<Option<ID2D1Image>> {
+        let Some(map) = self.raw.get(map_key).cloned() else { return Ok(None) };
+        // SAFETY: inside BeginDraw/EndDraw; effects and geometry belong to our device context;
+        // the layer's geometry is released after PopLayer.
+        unsafe {
+            if self.fx.is_none() {
+                let blur_fx = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+                let color_fx = self.dc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+                let bend_fx = self.dc.CreateEffect(&CLSID_D2D1DisplacementMap)?;
+                let move_fx = self.dc.CreateEffect(&CLSID_D2D12DAffineTransform)?;
+                set_u32(&blur_fx, D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_BORDER_MODE_HARD.0 as u32)?;
+                set_u32(&bend_fx, D2D1_DISPLACEMENTMAP_PROP_X_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_R.0 as u32)?;
+                set_u32(&bend_fx, D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_G.0 as u32)?;
+                // Richer colour (saturation 1.45), then toned down so white text stays readable.
+                let (sat, keep, lift) = (1.45f32, 0.66f32, 0.03f32);
+                let wts = [0.2126f32, 0.7152, 0.0722];
+                let mut m = [0f32; 20];
+                for col in 0..3 {
+                    for row in 0..3 {
+                        m[row * 4 + col] = keep * ((1.0 - sat) * wts[row] + if row == col { sat } else { 0.0 });
+                    }
+                    m[16 + col] = lift;
+                }
+                // The desktop's alpha is often 0: the glass is opaque whatever it says.
+                m[19] = 1.0;
+                set_u32(&color_fx, D2D1_COLORMATRIX_PROP_ALPHA_MODE.0 as u32, D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT.0 as u32)?;
+                set_bytes(&color_fx, D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &m)?;
+                self.fx = Some((move_fx, blur_fx, color_fx, bend_fx));
+            }
+            let Some((move_fx, blur_fx, color_fx, bend_fx)) = &self.fx else { return Ok(None) };
+            set_bytes(blur_fx, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &[blur])?;
+            set_bytes(bend_fx, D2D1_DISPLACEMENTMAP_PROP_SCALE.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &[bend_scale])?;
+            // The band moved so the window's corner is at (0, 0): the map lines up with it.
+            set_bytes(move_fx, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_3X2, &[1.0f32, 0.0, 0.0, 1.0, -x, -y])?;
+            let src: ID2D1Image = b.bitmap.cast()?;
+            move_fx.SetInput(0, Some(&src), true);
+            blur_fx.SetInput(0, Some(&move_fx.GetOutput()?), true);
+            color_fx.SetInput(0, Some(&blur_fx.GetOutput()?), true);
+            bend_fx.SetInput(0, Some(&color_fx.GetOutput()?), true);
+            let map_img: ID2D1Image = map.cast()?;
+            bend_fx.SetInput(1, Some(&map_img), true);
+            let shape = self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: Rect::new(0.0, 0.0, w, h).d2d(), radiusX: radius, radiusY: radius })?;
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                geometricMask: ManuallyDrop::new(Some(shape.cast()?)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            self.dc.PushLayer(&params, None);
+            let out = bend_fx.GetOutput()?;
+            self.dc.DrawImage(&out, Some(&Vector2 { X: 0.0, Y: 0.0 }), Some(&D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h }), D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.PopLayer();
+            drop(ManuallyDrop::into_inner(params.geometricMask));
+            Ok(Some(out))
+        }
     }
 
     /// A picture given as 32-bit premultiplied BGRA rows, kept under `key` until replaced.
@@ -480,6 +678,61 @@ impl Gfx {
         }
     }
 
+    /// A drawn picture kept with `put_raw`, as an image to draw again (the lens).
+    pub fn raw_image(&self, key: &str) -> Option<ID2D1Image> {
+        self.raw.get(key).and_then(|b| b.cast().ok())
+    }
+
+    /// The liquid glass drop: a rounded `shape` (corners `corner`) magnifying `img` by
+    /// `mag` about its middle, with a lit rim and some thickness inside, kept within the pane
+    /// `pane` (corners `radius`). `on` fades it in and out.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lens(&self, img: &ID2D1Image, pane: Rect, radius: f32, shape: Rect, corner: f32, mag: f32, on: f32) {
+        // SAFETY: inside BeginDraw/EndDraw; geometries and brushes live for this call; both
+        // layers are popped and the transform reset before returning.
+        unsafe {
+            let Ok(pane_g) = self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: pane.d2d(), radiusX: radius, radiusY: radius }) else { return };
+            let Ok(drop_g) = self.factory.CreateRoundedRectangleGeometry(&D2D1_ROUNDED_RECT { rect: shape.d2d(), radiusX: corner, radiusY: corner }) else { return };
+            let layer = |g: &ID2D1Geometry, opacity: f32| D2D1_LAYER_PARAMETERS1 {
+                contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 },
+                geometricMask: ManuallyDrop::new(Some(g.clone())),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            let (Ok(pg), Ok(dg)) = (pane_g.cast::<ID2D1Geometry>(), drop_g.cast::<ID2D1Geometry>()) else { return };
+            let outer = layer(&pg, 1.0);
+            let inner = layer(&dg, on);
+            let (cx, cy) = (shape.x + shape.w / 2.0, shape.y + shape.h / 2.0);
+            self.dc.PushLayer(&outer, None);
+            self.dc.PushLayer(&inner, None);
+            // Magnified about the drop's middle: the glass is thicker there.
+            self.dc.SetTransform(&Matrix3x2 { M11: mag, M12: 0.0, M21: 0.0, M22: mag, M31: cx * (1.0 - mag), M32: cy * (1.0 - mag) });
+            self.dc.DrawImage(img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            // Brighter inside, darker just inside its edge: the drop has thickness.
+            self.dc.FillGeometry(&dg, self.color(Color(1.0, 1.0, 1.0, 0.08)), None);
+            self.dc.DrawGeometry(&dg, self.color(Color(0.0, 0.0, 0.0, 0.20 * on)), 5.0, None);
+            self.dc.PopLayer();
+            // The rim: lit from the top left, catching light again bottom right.
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: Color(1.0, 1.0, 1.0, 0.95 * on).d2d() },
+                D2D1_GRADIENT_STOP { position: 0.5, color: Color(1.0, 1.0, 1.0, 0.16 * on).d2d() },
+                D2D1_GRADIENT_STOP { position: 1.0, color: Color(1.0, 1.0, 1.0, 0.65 * on).d2d() },
+            ];
+            if let Ok(coll) = self.dc.CreateGradientStopCollection(&stops, D2D1_COLOR_SPACE_SRGB, D2D1_COLOR_SPACE_SRGB, D2D1_BUFFER_PRECISION_8BPC_UNORM, D2D1_EXTEND_MODE_CLAMP, D2D1_COLOR_INTERPOLATION_MODE_STRAIGHT) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: v(shape.x, shape.y), endPoint: v(shape.right(), shape.bottom()) };
+                if let Ok(b) = self.dc.CreateLinearGradientBrush(&props, None, &coll) {
+                    self.dc.DrawGeometry(&dg, &b, 1.5, None);
+                }
+            }
+            self.dc.PopLayer();
+            drop(ManuallyDrop::into_inner(outer.geometricMask));
+            drop(ManuallyDrop::into_inner(inner.geometricMask));
+        }
+    }
     /// A linear gradient from `a` to `b` over `r` (vertical when `vertical`), with stops at
     /// fractions: used only as a scrim to keep text readable over art.
     pub fn gradient(&self, r: Rect, stops: &[(f32, Color)], vertical: bool) {
@@ -749,7 +1002,9 @@ impl Gfx {
                             self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dst.d2d(), radiusX: radius, radiusY: radius }, &brush);
                         }
                     } else {
-                        self.dc.DrawBitmap(&bmp, Some(&dst.d2d()), alpha, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src.d2d()), None);
+                        // Cubic when shrinking (icons decoded at their magnified size stay crisp).
+                        let mode = if dst.w < src.w * 0.98 { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC } else { D2D1_INTERPOLATION_MODE_LINEAR };
+                        self.dc.DrawBitmap(&bmp, Some(&dst.d2d()), alpha, mode, Some(&src.d2d()), None);
                     }
                 }
                 Some(fade)
@@ -768,6 +1023,20 @@ impl Gfx {
         unsafe {
             self.device.ClearResources(0);
             self.d3d_context.ClearState();
+            self.d3d_context.Flush();
+            self.dxgi.Trim();
+        }
+    }
+
+    /// Gives the glass's graphics memory back while the docks are away: the effects and
+    /// Direct2D's caches go and the driver trims. Icons stay (they would blink coming back).
+    pub fn release_glass(&mut self) {
+        self.fx = None;
+        // SAFETY: plain calls on our own devices, outside BeginDraw/EndDraw.
+        unsafe {
+            self.device.ClearResources(0);
+            self.d3d_context.ClearState();
+            self.d3d_context.Flush();
             self.dxgi.Trim();
         }
     }

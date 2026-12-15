@@ -77,7 +77,14 @@ Check 'K1 Windows'' taskbar is hidden while Glassbar runs' ($tb -ne [IntPtr]::Ze
 $wa = New-Object DeskWin+RECT
 [DeskWin]::SystemParametersInfo(0x30, 0, [ref]$wa, 0) | Out-Null
 $screenH = [DeskWin]::GetSystemMetrics(1)
-Check 'K2 maximized windows stop above the dock' ($screenH - $wa.B -ge 56) "work area ends $($screenH - $wa.B) px above the bottom"
+# With auto-hide (the default) maximized windows use the whole screen and the dock slides over
+# them; without it the dock keeps its strip free.
+$auto = (Get-Content (Join-Path $env:APPDATA 'glassbar\glassbar.json') -Raw | ConvertFrom-Json).settings.autoHide
+if ($auto) {
+  Check 'K2 auto-hide: maximized windows use the whole screen' ($screenH - $wa.B -le 2) "work area ends $($screenH - $wa.B) px above the bottom"
+} else {
+  Check 'K2 maximized windows stop above the dock' ($screenH - $wa.B -ge 56) "work area ends $($screenH - $wa.B) px above the bottom"
+}
 $tray = Win 'Shell_TrayWnd'
 $gb = @(Glassbar | ForEach-Object { $_.Id })
 Check 'K3 programs'' tray icons come to Glassbar' ($gb -contains (Owner $tray))

@@ -5,7 +5,8 @@ the checks a release must pass.
 
 Glassbar is one native Rust executable with no web engine, built the way Sofa is
 (github.com/AGregDev/sofa): Direct2D, DirectWrite and WIC drawn into DirectComposition swap
-chains. The dock draws its own glass from the wallpaper (`liquid.rs`); the launcher and pop-ups use
+chains. The dock draws its own glass from what is behind it (desktop duplication, `gfx::Behind`,
+with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`); the launcher and pop-ups use
 the system's acrylic blur behind them.
 
 ## Commands
@@ -21,7 +22,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 ```
 
 `glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
-`--restore` (gives Windows' taskbar back), and the internal `--guard <pid>`, `--scan <cache>`
+`--restore` (gives Windows' taskbar back), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
 and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
@@ -34,7 +35,7 @@ and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA)
 | `app/src/view.rs` | all drawing: dock, launcher, pop-ups, DWM thumbnails |
 | `app/src/gfx.rs` | Direct2D on DirectComposition swap chains, DirectWrite (Figtree), WIC decode thread, icons |
 | `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), DWM corners, screens |
-| `app/src/liquid.rs` | the dock's liquid glass: the wallpaper behind it, blurred, bent at the edges, lit |
+| `app/src/liquid.rs` | the dock's liquid glass: its shape, bend map and light; the wallpaper version |
 | `app/src/panels.rs` | the control center and the calendar (layout and drawing) |
 | `app/src/controls.rs` | radios, network name, brightness (DDC/CI), on short threads |
 | `app/src/media.rs` | what is playing (Windows' media sessions), on the `media` thread |
@@ -54,6 +55,12 @@ and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA)
 
 ## Rules that keep Glassbar working
 
+- **The dock costs nothing while hidden.** The screen duplication is opened only while a dock
+  is up and dropped when it slides away (it can also stop a full-screen game from going
+  straight to the screen); its effects and the driver's memory are given back 4 s later
+  (`Gfx::release_glass`). The dock is left out of captures (`WDA_EXCLUDEFROMCAPTURE`) so it
+  never sees itself. To look at it, set `GLASSBAR_GLASS_SHOT=1`: the first picture is kept and
+  the dock may then be captured.
 - **QA mode (`--qa`) never touches the real world.** It uses `%TEMP%\glassbar-qa`, its own
   classes (`GlassbarQA`, `GlassbarBarQA`, …, its tray host is `GlassbarQATray`) and mutex; no
   app bar, no hiding the taskbar, no keyboard hook, no topmost tray takeover, no guard; launching,

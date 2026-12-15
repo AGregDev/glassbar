@@ -1,9 +1,9 @@
 # Glassbar
 
 A floating glass dock that replaces the Windows 11 taskbar. It has everything the taskbar
-does, and a Windows key that opens search the moment you press it. Its glass is drawn from
-your wallpaper: blurred, bent at the edges like a thick pane, with a rim of light. No system
-monitors, no phone link, no widgets.
+does, and a Windows key that opens search the moment you press it. Its glass shows what is
+really behind it, blurred and bent at the edges like a thick pane, and a drop of liquid glass
+flows from button to button under your pointer. No system monitors, no phone link, no widgets.
 
 ![The dock](docs/screenshots/dock.png)
 
@@ -37,12 +37,28 @@ monitors, no phone link, no widgets.
   one click away.
 - **Now playing.** While music or a video plays (Spotify, a browser, any player Windows knows),
   the dock shows its art and title with a play and pause button.
+- **Hides until you want it.** The dock stays out of sight until the pointer touches the bottom
+  of the screen under it, or you press Win; maximized windows get the whole screen. (Turn this
+  off in the dock's right-click menu to keep it up.)
+- **Liquid glass.** The glass shows what is directly behind the dock, live. The button under
+  the pointer sits in a drop of liquid glass that magnifies a little; moving to another button,
+  the drop flows over to it, stretching out and thinning on the way, overshooting and settling.
+  It squashes flat while you press. Without the live picture (a remote session) the glass is made from the
+  wallpaper.
+- **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits next to
+  Task View: one click opens the couch home screen or brings it back.
 - **Task View, Show desktop, Task Manager.** All from the dock.
 - **Settings** are in the dock's right-click menu: hide automatically, show on all displays,
   start with Windows, and which search engine the web search uses.
 
 Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
 and also if Glassbar is ended in Task Manager or crashes: a small guard process watches for that.
+
+The dock is left out of screenshots and screen recordings (that is how its glass sees what is
+behind it without seeing itself).
+
+Hidden, it takes no CPU and about 4 MB of memory in use. Shown, it looks at what is behind it
+at most 15 times a second and draws again only when that changed.
 
 ## Install
 
