@@ -228,7 +228,28 @@ pub fn windows_taskbar_pins(entries: &[Entry]) -> Vec<Pin> {
         let entry = entries.iter().find(|e| aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (exe.is_some() && e.exe == exe));
         pins.push(Pin { name: entry.map(|e| e.name.clone()).unwrap_or(name), app_id: aumid.or_else(|| entry.map(|e| e.app_id.clone())), exe, link: Some(path.to_string_lossy().to_string()) });
     }
-    pins
+    tidy_pins(pins, |p| Path::new(p).exists())
+}
+
+/// Drops pins that would show twice (the same app ID, or the same program when neither names
+/// an app ID: Windows keeps "File Explorer" and "File Explorer (2)"), and pins of programs that
+/// are gone (a shortcut left behind by an uninstalled browser). `exists` checks a program path.
+pub fn tidy_pins(pins: Vec<Pin>, exists: impl Fn(&str) -> bool) -> Vec<Pin> {
+    let mut out: Vec<Pin> = Vec::new();
+    for p in pins {
+        if p.exe.as_deref().is_some_and(|e| !exists(e)) {
+            continue;
+        }
+        let same = out.iter().any(|q| match (&p.app_id, &q.app_id) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => p.exe.is_some() && p.exe.as_deref().map(str::to_lowercase) == q.exe.as_deref().map(str::to_lowercase),
+            _ => false,
+        });
+        if !same {
+            out.push(p);
+        }
+    }
+    out
 }
 
 // ---------- Icons ----------
@@ -302,6 +323,32 @@ impl Icons {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_shown_twice_or_gone_are_dropped() {
+        let pin = |name: &str, id: Option<&str>, exe: Option<&str>| Pin { name: name.into(), app_id: id.map(Into::into), exe: exe.map(Into::into), link: None };
+        let pins = vec![
+            pin("File Explorer", Some("Microsoft.Windows.Explorer"), None),
+            pin("File Explorer (2)", Some("microsoft.windows.explorer"), None),
+            pin("Microsoft Edge", Some("MSEdge"), Some(r"c:\gone\msedge.exe")),
+            pin("Steam", None, Some(r"c:\steam\steam.exe")),
+            pin("Steam", None, Some(r"C:\Steam\Steam.exe")),
+            pin("Firefox", Some("308046B0AF4A39CB"), Some(r"c:\firefox\firefox.exe")),
+        ];
+        let kept = tidy_pins(pins, |p| !p.contains("gone"));
+        let names: Vec<&str> = kept.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["File Explorer", "Steam", "Firefox"]);
+    }
+
+    #[test]
+    fn explorer_windows_join_the_file_explorer_pin() {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
+        let exe = format!(r"{windir}\explorer.exe");
+        assert_eq!(crate::tasks::implicit_app_id(&exe), Some("Microsoft.Windows.Explorer"));
+        assert_eq!(crate::tasks::implicit_app_id(r"c:\tools\explorer.exe"), None);
+        let t = task(&exe, crate::tasks::implicit_app_id(&exe));
+        assert!(belongs(Some("Microsoft.Windows.Explorer"), None, &t));
+    }
 
     fn task(exe: &str, aumid: Option<&str>) -> Task {
         Task { hwnd: 1, title: String::new(), pid: 1, exe: exe.into(), aumid: aumid.map(Into::into), minimized: false }

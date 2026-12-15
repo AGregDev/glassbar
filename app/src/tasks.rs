@@ -89,6 +89,13 @@ pub fn exe_of(pid: u32) -> String {
     }
 }
 
+/// The app ID Windows' taskbar gives a program's windows when they set none: File Explorer's
+/// folder windows are "Microsoft.Windows.Explorer", which is also what its pin names.
+pub fn implicit_app_id(exe: &str) -> Option<&'static str> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
+    (exe.eq_ignore_ascii_case(&format!(r"{windir}\explorer.exe"))).then_some("Microsoft.Windows.Explorer")
+}
+
 fn aumid_of(h: HWND) -> Option<String> {
     // SAFETY: COM on the UI thread (initialized by main); the string is freed after copying.
     unsafe {
@@ -160,7 +167,9 @@ impl Tracker {
                     let mut pid = 0u32;
                     // SAFETY: writes the process ID into a local.
                     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-                    let f = Fixed { pid, exe: exe_of(pid), aumid: aumid_of(h) };
+                    let exe = exe_of(pid);
+                    let aumid = aumid_of(h).or_else(|| implicit_app_id(&exe).map(str::to_owned));
+                    let f = Fixed { pid, exe, aumid };
                     // Some programs set their app ID a moment after the window shows: keep
                     // asking until they have one.
                     if f.aumid.is_some() || !f.exe.is_empty() {

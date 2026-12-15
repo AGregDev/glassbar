@@ -22,8 +22,8 @@ A release passes all of these:
 
 ### 0.1.0, 2026-12-15
 
-- Clippy: 0 warnings. `cargo test`: 25 passed (1 ignored: `glass_sample`, a manual render).
-- `qa\qa.ps1`: 54 of 54 passed, 5 skipped (unattended desktop: D4, D5, D6, D8, L2).
+- Clippy: 0 warnings. `cargo test`: 27 passed (1 ignored: `glass_sample`, a manual render).
+- `qa\qa.ps1`: 59 of 59 passed, none skipped (run at the desk).
   First frame 151 ms, private memory 53.3 MB, idle CPU 0.00 %, 16 threads, 10 of 10 clean
   start-and-quit cycles, X1 unchanged.
 - `qa\desktop.ps1`: not run yet (the desktop was locked).

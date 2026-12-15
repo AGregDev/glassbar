@@ -1384,7 +1384,14 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         app.save_pins();
         log(&format!("imported {} pins from the taskbar", app.pins.len()));
     } else {
-        app.pins = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
+        let saved: Vec<apps::Pin> = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
+        let n = saved.len();
+        // QA's made-up programs have no files: only duplicates are dropped there.
+        app.pins = apps::tidy_pins(saved, |p| qa || std::path::Path::new(p).exists());
+        if app.pins.len() != n {
+            log(&format!("dropped {} duplicate or missing pins", n - app.pins.len()));
+            app.save_pins();
+        }
     }
     if !qa && app.store.flag("launchAtLogin") != install::autostart() && install::installed_exe().exists() {
         install::set_autostart(app.store.flag("launchAtLogin"));
