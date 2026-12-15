@@ -2,8 +2,8 @@
 
 A floating glass dock that replaces the Windows 11 taskbar. It has everything the taskbar
 does, and a Windows key that opens search the moment you press it. Its glass shows what is
-really behind it, blurred and bent at the edges like a thick pane, and a drop of liquid glass
-flows from button to button under your pointer. No system monitors, no phone link, no widgets.
+really behind it, bent at the edges like a thick pane that splits light into colours, and it
+swells like liquid under the weight of your pointer. The launcher and panels are the same glass. No system monitors, no phone link, no widgets.
 
 ![The dock](docs/screenshots/dock.png)
 
@@ -40,11 +40,14 @@ flows from button to button under your pointer. No system monitors, no phone lin
 - **Hides until you want it.** The dock stays out of sight until the pointer touches the bottom
   of the screen under it, or you press Win; maximized windows get the whole screen. (Turn this
   off in the dock's right-click menu to keep it up.)
-- **Liquid glass.** The glass shows what is directly behind the dock, live. The button under
-  the pointer sits in a drop of liquid glass that magnifies a little; moving to another button,
-  the drop flows over to it, stretching out and thinning on the way, overshooting and settling.
-  It squashes flat while you press. Without the live picture (a remote session) the glass is made from the
-  wallpaper.
+- **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
+  at its thick edges, with a rainbow fringe where light splits. The pointer has weight: the
+  dock's top edge swells up under it and what is behind gets larger there; moving along, the
+  swell lags behind, heaps up, overshoots and settles, and pressing pushes it in. The launcher,
+  control center, calendar and previews are the same glass, a little frostier so text reads.
+  Without the live picture (a remote session) the dock's glass is made from the wallpaper and
+  the panels use the system blur. The live glass leaves the dock and panels out of screenshots
+  (they would otherwise show themselves).
 - **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits next to
   Task View: one click opens the couch home screen or brings it back.
 - **Task View, Show desktop, Task Manager.** All from the dock.

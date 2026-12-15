@@ -25,6 +25,8 @@ pub mod size {
     pub const PAD: f32 = 8.0;
     pub const SLOT: f32 = 52.0;
     pub const ICON: f32 = 38.0;
+    /// The room above the dock its glass swells into under the pointer.
+    pub const ROOM: f32 = 12.0;
     pub const SMALL_SLOT: f32 = 34.0;
     pub const SEP: f32 = 16.0;
     pub const LAUNCHER_W: f32 = 620.0;
@@ -121,20 +123,29 @@ pub struct Bar {
     pub slide_y: i32,
     pub slid_at: f64,
     /// The live picture of what is behind the dock (desktop duplication), when Windows gives
-    /// one; when it last failed to open; the size its glass maps were made for.
+    /// one (it also holds the launcher's and the panel's part of the screen while they are
+    /// open); when it last failed to open; the shape its glass maps were made for.
     pub behind: Option<crate::gfx::Behind>,
     pub behind_tried: f64,
-    pub maps_at: (i32, i32),
-    /// The liquid glass drop on the button under the pointer: its left and right edges and
-    /// their speeds (each on its own spring, so it stretches between buttons, thins and
-    /// wobbles); how far it is shown (0..1), and how far it is pressed flat (a spring too).
-    pub drop_lr: (f32, f32),
-    pub drop_v: (f32, f32),
-    pub light_on: f32,
-    pub squash: f32,
-    pub squash_v: f32,
-    /// When the lens last moved (ms).
-    pub lens_t: f64,
+    pub maps_for: Option<crate::liquid::Shape>,
+    /// The maps of the pane at rest, kept so a swell only redoes the columns it reaches.
+    pub rest_maps: Option<(crate::liquid::Shape, crate::liquid::Maps)>,
+    /// Whether the live glass has had a picture yet (logged once).
+    pub glass_seen: bool,
+    /// The room above the pane (pixels) the liquid swells into: the window is that much taller
+    /// than the dock, which sits at its bottom.
+    pub room: i32,
+    /// The pointer's weight on the glass: where the pointer is (window pixels, None when off the
+    /// dock); where the thick spot under it has got to and how fast it moves (a spring: it lags,
+    /// and wobbles when the pointer stops); how high the top edge swells (a spring too); how far
+    /// it is all shown (0..1); and when it last moved.
+    pub pointer: Option<(f32, f32)>,
+    pub warp_at: (f32, f32),
+    pub warp_v: (f32, f32),
+    pub swell: f32,
+    pub swell_v: f32,
+    pub weight_on: f32,
+    pub weight_t: f64,
 }
 
 /// A dock button: a pinned app, an open app, or both.
@@ -248,6 +259,10 @@ pub struct Launcher {
     pub hover: Option<LSpot>,
     pub dirty: bool,
     pub opened_at: f64,
+    /// The window in front before the launcher opened: it gets the keyboard back when the
+    /// launcher closes with the keyboard still in it (Esc, Win again), instead of whichever
+    /// window Windows picks next.
+    pub before: isize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -542,12 +557,14 @@ impl App {
     }
 
     /// Whether a dock should be up: always, or with auto-hide while the pointer brought it out,
-    /// the launcher is open, or a panel or menu of it is.
+    /// the launcher is open, or a panel or menu of it is. The launcher, a panel or a menu bring
+    /// it up even over a full-screen program: they belong to it and would float alone.
     fn bar_wanted(&self, i: usize) -> bool {
         let auto = self.store.flag("autoHide") && !self.qa;
         let b = &self.bars[i];
         let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
-        !b.covered && (!auto || b.out || self.launcher.open || panel || self.menu_on.is_some())
+        let asked = self.launcher.open || panel || self.menu_on.is_some();
+        asked || (!b.covered && (!auto || b.out))
     }
 
     /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides up from the
@@ -591,7 +608,7 @@ impl App {
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop, b.w, b.h, flags);
+            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - b.room, b.w, b.h + b.room, flags);
         }
         if !visible {
             // A hidden dock costs nothing: no screen duplication kept open (it can also keep a
@@ -599,7 +616,11 @@ impl App {
             if self.bars[i].behind.take().is_some() {
                 crate::trim_soon(self.main);
             }
-            self.bars[i].behind_tried = -1e9;
+            let b = &mut self.bars[i];
+            b.behind_tried = -1e9;
+            b.rest_maps = None;
+            b.maps_for = None;
+            b.pointer = None;
         }
         if !visible && self.popup.bar == i && self.popup.kind.is_some() {
             self.hide_popup();
@@ -665,8 +686,11 @@ impl App {
 
     // ---------- Clicks on the dock ----------
 
+    /// The spot at window point (`x`, `y`) of a dock (its window has room above the dock).
     pub fn spot_at(&self, bar: usize, x: f32, y: f32) -> Option<Spot> {
-        self.bars.get(bar)?.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
+        let b = self.bars.get(bar)?;
+        let y = y - b.room as f32;
+        b.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
     }
 
     /// The middle of a spot, on the screen (menus and tray icons open there).
@@ -1436,11 +1460,14 @@ impl App {
         (self.launcher.x, self.launcher.y, self.launcher.w, self.launcher.h) = (x, y, w, h);
         self.launcher.open = true;
         self.launcher.opened_at = now();
+        // SAFETY: reads which window is in front.
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.launcher.hwnd && !self.bars.iter().any(|b| b.hwnd == fg) && fg != self.popup.hwnd {
+            self.launcher.before = fg.0 as isize;
+        }
         self.search();
-        if self.store.flag("autoHide") {
-            for i in 0..self.bars.len() {
-                self.place_bar(i);
-            }
+        for i in 0..self.bars.len() {
+            self.place_bar(i);
         }
         crate::log("launcher open");
         // SAFETY: shows our own window and gives it the keyboard.
@@ -1458,14 +1485,19 @@ impl App {
         }
         self.launcher.open = false;
         crate::log("launcher closed");
-        // SAFETY: hides our own window.
+        // SAFETY: reads which window is in front, then hides our own window.
         unsafe {
+            if GetForegroundWindow() == self.launcher.hwnd && self.launcher.before != 0 && !self.qa {
+                let before = HWND(self.launcher.before as *mut _);
+                if IsWindowVisible(before).as_bool() && !IsIconic(before).as_bool() {
+                    crate::platform::focus(before);
+                }
+            }
+            self.launcher.before = 0;
             let _ = ShowWindow(self.launcher.hwnd, SW_HIDE);
         }
-        if self.store.flag("autoHide") {
-            for i in 0..self.bars.len() {
-                self.place_bar(i);
-            }
+        for i in 0..self.bars.len() {
+            self.place_bar(i);
         }
         crate::trim_soon(self.main);
     }
@@ -1657,7 +1689,7 @@ impl App {
             "menu": menu,
             "bars": self.bars.len(),
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
-            "lens": self.bars.first().map(|b| json!({ "on": (b.light_on * 100.0).round() / 100.0, "x": ((b.drop_lr.0 + b.drop_lr.1) / 2.0).round(), "w": (b.drop_lr.1 - b.drop_lr.0).round(), "squash": (b.squash * 100.0).round() / 100.0 })),
+            "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })

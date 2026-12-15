@@ -6,7 +6,7 @@ A release passes all of these:
 2. `cargo test`: all pass.
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
-   buttons (B), the Sofa button (D11), the liquid drop (D12–D16), the control center, calendar
+   buttons (B), the Sofa button (D11), the pointer's weight on the glass (D12–D16), the control center, calendar
    and now playing (C4–C12), the launcher (L),
    settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
@@ -26,7 +26,7 @@ A release passes all of these:
 
 - Clippy: 0 warnings. `cargo test`: 27 passed (1 ignored: `glass_sample`, a manual render).
 - `qa\qa.ps1`: 65 of 65 passed, none skipped, at the desk (one earlier run failed C7 once, then
-  passed; timing). With the desk idle: 5 skipped (D4–D6, D8, L2), the rest pass. Private memory 57.4 MB, idle CPU 0.00 %, 16 threads,
+  passed; timing). With the desk idle: 5 skipped (D4–D6, D8, L2), the rest pass. Private memory 54.2 MB, idle CPU 0.00 %, 16 threads,
   10 of 10 clean start-and-quit cycles, X1 unchanged.
 - Live glass (installed build, auto-hide on): hidden, 0 ms CPU over 10 s and 3.5 MB working set
   (54 MB private, most of it the driver's); while up, about 75 MB private, 0.16 % CPU with

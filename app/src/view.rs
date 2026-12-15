@@ -4,6 +4,7 @@
 
 use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
+use crate::gfx::{Look, Warp};
 use crate::icons::icon;
 use crate::status::Net;
 use crate::ui::{App, Launcher, LSpot, Popup, PopupKind, PopupSpot, Spot, size};
@@ -37,6 +38,7 @@ pub const DIM: Color = Color(1.0, 1.0, 1.0, 0.62);
 pub const FAINT: Color = Color(1.0, 1.0, 1.0, 0.42);
 pub const HOVER: Color = Color(1.0, 1.0, 1.0, 0.10);
 const ACTIVE: Color = Color(1.0, 1.0, 1.0, 0.08);
+const PRESSED: Color = Color(1.0, 1.0, 1.0, 0.16);
 const SELECTED: Color = Color(1.0, 1.0, 1.0, 0.13);
 pub const LINE: Color = Color(1.0, 1.0, 1.0, 0.09);
 /// The one accent: a window asking for attention.
@@ -115,34 +117,93 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
     (x.ceil() as i32, h.ceil() as i32)
 }
 
+/// How high the dock's top edge swells under the pointer (device-independent pixels).
+const SWELL: f32 = 9.0;
+
+/// The dock's liquid shape now: at rest, or swollen up where the pointer's weight is.
+pub fn dock_shape(b: &crate::ui::Bar) -> crate::liquid::Shape {
+    let s = b.screen.scale;
+    let mut shape = crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, DOCK_R * s, s, true);
+    // In half pixels and whole columns: the maps are made again only when the swell moved.
+    shape.swell = (b.swell * 2.0).round() / 2.0;
+    shape.at = b.warp_at.0.round();
+    shape
+}
+
+/// Moves the pointer's weight on dock `i` one step: the thick spot follows the pointer on a
+/// spring (it lags, overshoots and wobbles when the pointer stops), the top edge swells up over
+/// it (more while it moves fast, pushed in while a button is held), and it all fades in and out.
+/// Sets `app.animating` while anything still moves.
+pub fn step_weight(app: &mut App, i: usize) {
+    let pressed = app.press.is_some_and(|(b, _, _)| b == i);
+    let t = crate::now();
+    let b = &mut app.bars[i];
+    let s = b.screen.scale;
+    // After a rest, the first step is one frame long, not the whole rest.
+    let dt = if t - b.weight_t > 100.0 { 16.0 } else { (t - b.weight_t).max(0.0) as f32 };
+    b.weight_t = t;
+    if let Some(p) = b.pointer
+        && b.weight_on <= 0.01
+    {
+        b.warp_at = p;
+        b.warp_v = (0.0, 0.0);
+    }
+    let goal = b.pointer.unwrap_or(b.warp_at);
+    let rest = match b.pointer {
+        Some(_) if pressed => -3.0 * s,
+        Some(_) => SWELL * s,
+        None => 0.0,
+    };
+    // Springs, stepped in 4 ms slices (stiffness and damping per ms).
+    let mut left = dt;
+    while left > 0.0 {
+        let d = left.min(4.0);
+        left -= d;
+        b.warp_v.0 += (0.00035 * (goal.0 - b.warp_at.0) - 0.026 * b.warp_v.0) * d;
+        b.warp_v.1 += (0.00035 * (goal.1 - b.warp_at.1) - 0.026 * b.warp_v.1) * d;
+        b.warp_at.0 += b.warp_v.0 * d;
+        b.warp_at.1 += b.warp_v.1 * d;
+        // Dragged fast, the liquid heaps up higher behind the pointer.
+        let heap = if b.pointer.is_some() && !pressed { (b.warp_v.0.abs() * 6.0 * s).min(7.0 * s) } else { 0.0 };
+        b.swell_v += (0.0009 * (rest + heap - b.swell) - 0.02 * b.swell_v) * d;
+        b.swell += b.swell_v * d;
+    }
+    let on = if b.pointer.is_some() { 1.0 } else { 0.0 };
+    b.weight_on += (on - b.weight_on) * (1.0 - (-dt / 90.0).exp());
+    let still = (goal.0 - b.warp_at.0).abs() < 0.3 && (goal.1 - b.warp_at.1).abs() < 0.3 && b.warp_v.0.abs() + b.warp_v.1.abs() < 0.003;
+    let settled = (b.swell - rest).abs() < 0.05 && b.swell_v.abs() < 0.001;
+    if (b.weight_on - on).abs() < 0.01 && still && settled {
+        b.weight_on = on;
+        b.swell = rest;
+        b.swell_v = 0.0;
+    } else {
+        app.animating = true;
+    }
+}
+
 pub fn draw_bar(app: &mut App, i: usize) {
     let s = app.scale(i);
-    let (w, h) = (app.bars[i].w as f32, app.bars[i].h as f32);
-    let hits = app.bars[i].hits.clone();
     let b = &app.bars[i];
+    let room = b.room as f32;
+    let (w, h) = (b.w as f32, b.h as f32);
+    // The buttons sit in the dock, below the room its glass swells into.
+    let hits: Vec<(Spot, Rect)> = b.hits.iter().map(|(sp, r)| (*sp, Rect::new(r.x, r.y + room, r.w, r.h))).collect();
     // The glass under everything: live (what is behind the dock) or from the wallpaper.
-    let glass = match b.behind.as_ref().filter(|x| x.has_frame) {
+    match b.behind.as_ref().filter(|x| x.has_frame) {
         Some(live) => {
-            let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - live.band.top) as f32);
-            let scale = 2.0 * crate::liquid::max_bend(s) + 2.0;
-            match app.gfx.draw_behind(live, x, y, w, h, DOCK_R * s, 9.0 * s, &format!("bend:{i}"), scale) {
-                Ok(img) => img,
-                Err(e) => {
-                    crate::log(&format!("live glass draw: {e}"));
-                    None
-                }
+            let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - b.room - live.band.top) as f32);
+            let outline = dock_shape(b).outline();
+            let look = Look { blur: 2.5 * s, saturation: 1.7, keep: 0.74, lift: 0.04, scale: crate::liquid::bend_scale(s), fringe: 0.16 };
+            let pressed = app.press.is_some_and(|(p, _, _)| p == i);
+            let warp = Warp { x: b.warp_at.0.clamp(DOCK_R * s, (w - DOCK_R * s).max(DOCK_R * s)), y: room + h * 0.5, rx: 54.0 * s, ry: h * 0.7, mag: if pressed { 1.34 } else { 1.22 }, on: b.weight_on };
+            if let Err(e) = app.gfx.draw_glass(live, x, y, &outline, &look, &format!("bend:{i}"), &format!("light:{i}"), Some(warp)) {
+                crate::log(&format!("live glass draw: {e}"));
             }
         }
         None => {
-            app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
-            app.gfx.raw_image(&format!("liquid:{i}"))
+            app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, room, w, h), 1.0);
         }
-    };
-    draw_lens(app, i, glass, w, h, s);
-    if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
-        app.gfx.raw(&format!("light:{i}"), Rect::new(0.0, 0.0, w, h), 1.0);
-    }
-    step_magnify(app, i);
+    }    step_magnify(app, i);
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     let mut seps: Vec<f32> = Vec::new();
     let mut last_group = 0;
@@ -165,8 +226,14 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => app.popup.kind == Some(PopupKind::Control),
             _ => false,
         };
-        // Hover and press show as the liquid drop (`draw_lens`); only what is open stays lit.
-        let bg = active.then_some(ACTIVE);
+        let hovered = app.hover == Some((i, *spot));
+        let bg = if pressed == Some(*spot) {
+            Some(PRESSED)
+        } else if hovered {
+            Some(HOVER)
+        } else {
+            active.then_some(ACTIVE)
+        };
         let dragging = matches!(spot, Spot::Item(n) if app.drag.is_some() && app.items.get(*n).and_then(|it| it.pin) == app.drag);
         let grows = matches!(spot, Spot::Item(_));
         if let Some(c) = bg.filter(|_| !grows || pressed == Some(*spot)) {
@@ -178,7 +245,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         draw_spot(app, i, *spot, *r, s);
     }
     for x in seps {
-        app.gfx.fill(Rect::new(x.round(), h * 0.3, 1.0, h * 0.4), LINE, 0.0);
+        app.gfx.fill(Rect::new(x.round(), room + h * 0.3, 1.0, h * 0.4), LINE, 0.0);
     }
 }
 
@@ -307,74 +374,6 @@ pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f
     }
 }
 
-/// The liquid glass drop on the button under the pointer. Its two edges hang on springs of
-/// their own: moving to another button, the front edge runs ahead and the back one follows, so
-/// the drop stretches out like liquid (thinner while stretched), overshoots and settles. While a
-/// button is held it squashes flat and magnifies more, springing back when let go. `glass`: the
-/// glass just drawn, which the drop magnifies.
-fn draw_lens(app: &mut App, i: usize, glass: Option<windows::Win32::Graphics::Direct2D::ID2D1Image>, w: f32, h: f32, s: f32) {
-    let pressed = app.press.is_some_and(|(b, _, _)| b == i);
-    let target = app.hover.filter(|(b, _)| *b == i).and_then(|(_, sp)| app.bars[i].hits.iter().find(|(x, _)| *x == sp).map(|(_, r)| *r));
-    let t = crate::now();
-    let b = &mut app.bars[i];
-    let dt = ((t - b.lens_t) as f32).clamp(0.0, 50.0);
-    b.lens_t = t;
-    let shown = if target.is_some() { 1.0 } else { 0.0 };
-    let pad = 3.0 * s;
-    let goal = target.map(|r| (r.x + pad, r.right() - pad));
-    if let Some(g) = goal
-        && b.light_on <= 0.01
-    {
-        b.drop_lr = g;
-        b.drop_v = (0.0, 0.0);
-    }
-    // Springs, stepped in 4 ms slices. The edge on the side it moves to is quick and steady;
-    // the other is slower and bouncier.
-    let mut left = dt;
-    while left > 0.0 {
-        let d = left.min(4.0);
-        left -= d;
-        if let Some((gl, gr)) = goal {
-            let right_leads = (gl + gr) > (b.drop_lr.0 + b.drop_lr.1);
-            // (stiffness, damping) per ms: about 140 ms and 290 ms to arrive, the slow one bouncing.
-            let (quick, slow) = ((0.00048, 0.035), (0.00012, 0.011));
-            let (kl, cl) = if right_leads { slow } else { quick };
-            let (kr, cr) = if right_leads { quick } else { slow };
-            b.drop_v.0 += (kl * (gl - b.drop_lr.0) - cl * b.drop_v.0) * d;
-            b.drop_v.1 += (kr * (gr - b.drop_lr.1) - cr * b.drop_v.1) * d;
-            b.drop_lr.0 += b.drop_v.0 * d;
-            b.drop_lr.1 += b.drop_v.1 * d;
-        }
-        let aim = if pressed { 1.0 } else { 0.0 };
-        b.squash_v += (0.0016 * (aim - b.squash) - 0.022 * b.squash_v) * d;
-        b.squash += b.squash_v * d;
-    }
-    b.light_on += (shown - b.light_on) * (1.0 - (-dt / 60.0).exp());
-    let still = goal.is_none_or(|(gl, gr)| (gl - b.drop_lr.0).abs() < 0.3 && (gr - b.drop_lr.1).abs() < 0.3 && b.drop_v.0.abs() + b.drop_v.1.abs() < 0.003);
-    let squashed = (b.squash - if pressed { 1.0 } else { 0.0 }).abs() < 0.003 && b.squash_v.abs() < 0.0005;
-    if (b.light_on - shown).abs() < 0.01 && still && squashed {
-        b.light_on = shown;
-    } else {
-        app.animating = true;
-    }
-    let (on, (l, r), sq) = (b.light_on, b.drop_lr, b.squash.max(-0.4));
-    if on <= 0.01 {
-        return;
-    }
-    let rest_w = goal.map_or(r - l, |(gl, gr)| gr - gl).max(1.0);
-    let rest_h = target.map_or(size::SLOT * s, |t| t.h) - 2.0 * pad;
-    // Stretched out, it thins (a liquid keeps its volume); pressed, it spreads and flattens.
-    let stretch = ((r - l) / rest_w - 1.0).max(0.0);
-    let spread = 1.0 + 0.10 * sq;
-    let dw = (r - l).max(4.0) * spread;
-    let dh = rest_h / (1.0 + 0.55 * stretch) * (1.0 - 0.16 * sq) * (0.8 + 0.2 * on);
-    let cx = (l + r) / 2.0;
-    let shape = Rect::new(cx - dw / 2.0, h / 2.0 - dh / 2.0, dw, dh);
-    let corner = (dh / 2.0).min(16.0 * s);
-    if let Some(img) = glass {
-        app.gfx.lens(&img, Rect::new(0.0, 0.0, w, h), DOCK_R * s, shape, corner, 1.14 + 0.10 * sq, on);
-    }
-}
 /// Moves each button's magnification toward its target (the hovered button most, its
 /// neighbours a little), eased by time. Sets `app.animating` while anything still moves.
 fn step_magnify(app: &mut App, i: usize) {
@@ -404,6 +403,41 @@ fn step_magnify(app: &mut App, i: usize) {
         }
     }
     app.animating |= moving;
+}
+
+/// The launcher's or a pop-up's liquid glass, from the live picture behind the dock on its
+/// screen: the same glass as the dock's, frostier so text on it reads. `at`: the window on the
+/// screen (x, y, w, h). False while there is no picture of what is behind it yet (the system's
+/// blur under the window shows meanwhile).
+fn panel_glass(app: &mut App, key: &str, at: (i32, i32, i32, i32), radius: f32, s: f32) -> bool {
+    let (x, y, w, h) = at;
+    let (cx, cy) = (x + w / 2, y + h / 2);
+    let Some(i) = app.bars.iter().position(|b| {
+        let a = b.screen.area;
+        cx >= a.left && cx < a.right && cy >= a.top && cy < a.bottom
+    }) else {
+        return false;
+    };
+    let Some(band) = app.bars[i].behind.as_ref().filter(|b| b.has_frame && b.fresh).map(|b| b.band) else { return false };
+    if w <= 0 || h <= 0 || x < band.left || y < band.top || x + w > band.right || y + h > band.bottom {
+        return false;
+    }
+    let shape = crate::liquid::Shape::new(0.0, w as f32, h as f32, radius, s, false);
+    let (bend, light) = (format!("bend:{key}"), format!("light:{key}"));
+    if app.gfx.raw_size(&bend) != Some((w as u32, h as u32)) {
+        let (bm, lm) = crate::liquid::glass_maps(w as usize, h as usize, &shape, s, crate::liquid::bend_scale(s));
+        app.gfx.put_raw(&bend, w as u32, h as u32, &bm);
+        app.gfx.put_raw(&light, w as u32, h as u32, &lm);
+    }
+    let look = Look { blur: 9.0 * s, saturation: 1.5, keep: 0.52, lift: 0.03, scale: crate::liquid::bend_scale(s), fringe: 0.12 };
+    let Some(live) = app.bars[i].behind.as_ref() else { return false };
+    match app.gfx.draw_glass(live, (x - band.left) as f32, (y - band.top) as f32, &shape.outline(), &look, &bend, &light, None) {
+        Ok(()) => true,
+        Err(e) => {
+            crate::log(&format!("panel glass draw: {e}"));
+            false
+        }
+    }
 }
 
 // ---------- Launcher ----------
@@ -439,7 +473,11 @@ pub fn content_height(l: &Launcher, s: f32) -> f32 {
 pub fn draw_launcher(app: &mut App) {
     let s = app.launcher.scale;
     let (w, h) = (app.launcher.w as f32, app.launcher.h as f32);
-    glass_surface(app, w, h, PANEL_R * s, s);
+    let l = &app.launcher;
+    let at = (l.x, l.y, l.w, l.h);
+    if !panel_glass(app, "launcher", at, PANEL_R * s, s) {
+        glass_surface(app, w, h, PANEL_R * s, s);
+    }
     let mut hits: Vec<(LSpot, Rect)> = Vec::new();
     // The search field, with the cursor in it.
     let field = Rect::new(20.0 * s, SEARCH_TOP * s, w - 40.0 * s, SEARCH_H * s);
@@ -558,7 +596,11 @@ pub fn draw_popup(app: &mut App) {
     let Some(kind) = app.popup.kind.clone() else { return };
     let s = app.popup.scale;
     let (w, h) = (app.popup.w as f32, app.popup.h as f32);
-    glass_surface(app, w, h, POPUP_R * s, s);
+    let p = &app.popup;
+    let at = (p.x, p.y, p.w, p.h);
+    if !panel_glass(app, "popup", at, POPUP_R * s, s) {
+        glass_surface(app, w, h, POPUP_R * s, s);
+    }
     let mut hits: Vec<(PopupSpot, Rect)> = Vec::new();
     match &kind {
         PopupKind::Label(t) => {

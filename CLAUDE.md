@@ -7,7 +7,9 @@ Glassbar is one native Rust executable with no web engine, built the way Sofa is
 (github.com/AGregDev/sofa): Direct2D, DirectWrite and WIC drawn into DirectComposition swap
 chains. The dock draws its own glass from what is behind it (desktop duplication, `gfx::Behind`,
 with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`); the launcher and pop-ups use
-the system's acrylic blur behind them.
+the same live picture (the dock's band reaches them, `view::panel_glass`), over the system's
+acrylic blur, which shows until the picture is there. The dock's window is `size::ROOM` taller
+than the dock: its top edge swells into it under the pointer (`view::step_weight`).
 
 ## Commands
 

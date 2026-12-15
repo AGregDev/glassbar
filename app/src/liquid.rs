@@ -243,8 +243,12 @@ struct At {
 
 impl Pane {
     fn new(w: usize, h: usize, radius: f32, s: f32) -> Pane {
-        let (hw, hh) = (w as f32 / 2.0, h as f32 / 2.0);
-        Pane { hw, hh, r: radius.min(hh).min(hw), h: h as f32, band: (22.0 * s).min(hh * 0.95), bend: 26.0 * s, rim_w: 1.6 * s.max(1.0), s }
+        Pane::with(w as f32, h as f32, radius, s, 22.0 * s, 26.0 * s)
+    }
+
+    fn with(w: f32, h: f32, radius: f32, s: f32, band: f32, bend: f32) -> Pane {
+        let (hw, hh) = (w / 2.0, h / 2.0);
+        Pane { hw, hh, r: radius.min(hh).min(hw), h, band: band.min(hh * 0.95), bend, rim_w: 1.6 * s.max(1.0), s }
     }
 
     fn at(&self, px: f32, py: f32) -> Option<At> {
@@ -283,57 +287,140 @@ impl Pane {
     }
 }
 
-/// The pane's light alone (rim, glow, sheen), white with alpha, premultiplied: drawn over the
-/// live picture of what is behind the dock.
-pub fn light(w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {
-    let pane = Pane::new(w, h, radius, s);
-    let mut out = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            if let Some(p) = pane.at(x as f32 + 0.5, y as f32 + 0.5) {
-                let a = (p.light * p.cover * 255.0).round() as u8;
-                out[(y * w + x) * 4..][..4].copy_from_slice(&[a, a, a, a]);
-            }
-        }
-    }
-    out
+/// A pane of liquid glass inside its window: the pane's place at rest (`x`, `y`, `w`, `h`,
+/// window pixels), its corners, how thick its curved edge is (`band`) and how far that edge
+/// bends what is behind it (`bend`), and a swell of its top edge: `swell` pixels up at `at`,
+/// about `spread` wide (the pointer's weight pulling the liquid).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    pub band: f32,
+    pub bend: f32,
+    pub swell: f32,
+    pub at: f32,
+    pub spread: f32,
 }
 
-/// How far the pane (`w` x `h`) bends what is behind it, as a displacement map for Direct2D
-/// the pane's size. Red is the sideways shift and green the vertical one, 0.5 meaning none,
-/// `scale` pixels per full step.
-pub fn displacement(w: usize, h: usize, radius: f32, s: f32, scale: f32) -> Vec<u8> {
-    let (bw, bh, x, y) = (w, h, 0i32, 0i32);
+impl Shape {
+    /// A pane filling a `w` x `h` window `room` pixels below its top, at screen scale `s`, with
+    /// the dock's thick edge (`bold`) or the panels' thinner one.
+    pub fn new(room: f32, w: f32, h: f32, radius: f32, s: f32, bold: bool) -> Shape {
+        let (band, bend) = if bold { (30.0 * s, 40.0 * s) } else { (24.0 * s, 30.0 * s) };
+        Shape { x: 0.0, y: room, w, h, radius, band, bend, swell: 0.0, at: w / 2.0, spread: 70.0 * s }
+    }
+
+    /// How far up the top edge is at `px` (0 away from the swell, and at the corners).
+    pub fn lift(&self, px: f32) -> f32 {
+        if self.swell.abs() < 0.01 {
+            return 0.0;
+        }
+        // The swell's middle stays off the corners (it slides along the straight part), and it
+        // fades to nothing at the pane's two ends, so a corner bends with it instead of snapping.
+        let r = self.radius.min(self.w / 2.0);
+        let at = self.at.clamp(self.x + 1.5 * r, (self.x + self.w - 1.5 * r).max(self.x + 1.5 * r));
+        let k = (px - at) / self.spread;
+        let edge = (px - self.x).min(self.x + self.w - px).max(0.0);
+        self.swell * (-k * k).exp() * smooth(0.0, r * 2.5, edge)
+    }
+
+    /// The outline, as points around it (top edge sampled every 2 px, corners every few
+    /// degrees), for the mask that cuts the glass.
+    pub fn outline(&self) -> Vec<(f32, f32)> {
+        let (x0, y0, x1, y1, r) = (self.x, self.y, self.x + self.w, self.y + self.h, self.radius.min(self.h / 2.0).min(self.w / 2.0));
+        let mut pts = Vec::with_capacity(512);
+        let arc = |pts: &mut Vec<(f32, f32)>, cx: f32, cy: f32, from: f32| {
+            for k in 0..=12 {
+                let a = (from + 90.0 * k as f32 / 12.0).to_radians();
+                let (px, py) = (cx + r * a.cos(), cy + r * a.sin());
+                // A top corner rises with the swell next to it (fully at its top, not at its side).
+                let up = if py < y0 + r { self.lift(px) * (y0 + r - py) / r } else { 0.0 };
+                pts.push((px, py - up));
+            }
+        };
+        arc(&mut pts, x0 + r, y0 + r, 180.0);
+        let mut px = x0 + r;
+        while px < x1 - r {
+            pts.push((px, y0 - self.lift(px)));
+            px += 2.0;
+        }
+        arc(&mut pts, x1 - r, y0 + r, 270.0);
+        arc(&mut pts, x1 - r, y1 - r, 0.0);
+        arc(&mut pts, x0 + r, y1 - r, 90.0);
+        pts
+    }
+
+    /// The pane at rest, for a point of the window: each column of the swollen pane is the
+    /// same column at rest, stretched up to its lifted top.
+    fn rest_point(&self, px: f32, py: f32) -> (f32, f32) {
+        let up = self.lift(px);
+        let top = self.y - up;
+        ((px - self.x), (py - top) * self.h / (self.h + up))
+    }
+}
+
+/// A pane's two glass maps (see `glass_maps`): how it bends, and its light.
+pub type Maps = (Vec<u8>, Vec<u8>);
+
+/// The glass's two maps for a `ww` x `wh` window, as premultiplied BGRA rows:
+/// - how far it bends what is behind it, for Direct2D's displacement map: red the sideways
+///   shift and green the vertical one, 0.5 meaning none, `scale` pixels per full step;
+/// - its light (rim, a fainter inner rim, glow along the edge, a sheen from the top), white.
+pub fn glass_maps(ww: usize, wh: usize, shape: &Shape, s: f32, scale: f32) -> (Vec<u8>, Vec<u8>) {
     // Opaque (alpha 255), so Direct2D reads the shifts as they are.
-    let mut out: Vec<u8> = (0..bw * bh * 4).map(|k| if k % 4 == 3 { 255 } else { 128 }).collect();
-    let pane = Pane::new(w, h, radius, s);
-    for row in 0..h {
-        let by = y + row as i32;
-        if by < 0 || by >= bh as i32 {
-            continue;
-        }
-        for col in 0..w {
-            let bx = x + col as i32;
-            if bx < 0 || bx >= bw as i32 {
-                continue;
+    let mut bend: Vec<u8> = (0..ww * wh * 4).map(|k| if k % 4 == 3 { 255 } else { 128 }).collect();
+    let mut light = vec![0u8; ww * wh * 4];
+    maps_cols(ww, wh, shape, s, scale, &mut bend, &mut light, 0, ww);
+    (bend, light)
+}
+
+/// The maps of `shape` swollen, from the maps of the same pane at rest (`rest`): only the
+/// columns the swell reaches are made again (a few hundred, not the whole dock, each frame).
+pub fn swell_maps(ww: usize, wh: usize, shape: &Shape, s: f32, scale: f32, rest: &(Vec<u8>, Vec<u8>)) -> (Vec<u8>, Vec<u8>) {
+    let (mut bend, mut light) = rest.clone();
+    let reach = 3.0 * shape.spread;
+    let c0 = (shape.at - reach).max(0.0) as usize;
+    let c1 = ((shape.at + reach).max(0.0) as usize).min(ww);
+    if shape.swell.abs() >= 0.01 && c0 < c1 {
+        // Cleared first: the swollen pane covers rows the resting one did not, and less of others.
+        for row in 0..wh {
+            for col in c0..c1 {
+                let o = (row * ww + col) * 4;
+                bend[o..o + 4].copy_from_slice(&[128, 128, 128, 255]);
+                light[o..o + 4].copy_from_slice(&[0, 0, 0, 0]);
             }
-            if let Some(p) = pane.at(col as f32 + 0.5, row as f32 + 0.5) {
-                let o = (by as usize * bw + bx as usize) * 4;
-                let enc = |v: f32| ((0.5 + v / scale).clamp(0.0, 1.0) * 255.0).round() as u8;
-                out[o + 2] = enc(p.nx * p.off);
-                out[o + 1] = enc(p.ny * p.off);
+        }
+        maps_cols(ww, wh, shape, s, scale, &mut bend, &mut light, c0, c1);
+    }
+    (bend, light)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn maps_cols(ww: usize, wh: usize, shape: &Shape, s: f32, scale: f32, bend: &mut [u8], light: &mut [u8], c0: usize, c1: usize) {
+    let pane = Pane::with(shape.w, shape.h, shape.radius, s, shape.band, shape.bend);
+    let enc = |v: f32| ((0.5 + v / scale).clamp(0.0, 1.0) * 255.0).round() as u8;
+    for row in 0..wh {
+        for col in c0..c1 {
+            let (rx, ry) = shape.rest_point(col as f32 + 0.5, row as f32 + 0.5);
+            if let Some(p) = pane.at(rx, ry) {
+                let o = (row * ww + col) * 4;
+                bend[o + 2] = enc(p.nx * p.off);
+                bend[o + 1] = enc(p.ny * p.off);
+                let a = (p.light * p.cover * 255.0).round() as u8;
+                light[o..o + 4].copy_from_slice(&[a, a, a, a]);
             }
         }
     }
-    out
 }
 
-/// How far, at most, the pane bends what is behind it (pixels): the displacement map's scale
-/// is twice this.
-pub fn max_bend(s: f32) -> f32 {
-    26.0 * s
+/// How far, at most, any pane bends what is behind it (pixels): the displacement maps' scale
+/// is twice this, plus a little.
+pub fn bend_scale(s: f32) -> f32 {
+    2.0 * 40.0 * s + 2.0
 }
-
 /// The dock's glass: a `w` x `h` window at screen point (`wx`, `wy`) with corners of `radius`
 /// pixels, as premultiplied BGRA rows.
 pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {

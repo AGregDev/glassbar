@@ -241,25 +241,25 @@ $s = State
 Mark; Main-Post $M.Click $Spot.Sofa $Press.Left
 Check 'D11 the Sofa button opens Sofa' ($s.sofa.shown -and (Logged 'action launch.*Sofa\.exe'))
 
-# The liquid drop: it sits on the button under the pointer, stretches on its way to the next
-# one (its two edges on springs of their own), settles there, squashes while pressed, and goes.
+# The pointer's weight on the glass: the dock's top edge swells up under the pointer; moving
+# on, the swell lags behind (a spring) and settles under it; pressing pushes it in; it goes
+# when the pointer leaves.
 Main-Post $M.Hover 0 0 900
 $s0 = State
-Check 'D12 the drop sits on the button under the pointer' ($s0.lens.on -eq 1 -and $s0.lens.w -gt 20) ($s0.lens | ConvertTo-Json -Compress)
+Check 'D12 the glass swells under the pointer' ($s0.weight.on -eq 1 -and $s0.weight.swell -gt 4 -and $s0.weight.room -gt $s0.weight.swell) ($s0.weight | ConvertTo-Json -Compress)
 Main-Post $M.Hover 1 0 70
 $s1 = State
-Check 'D13 moving to another button, it stretches like liquid' ($s1.lens.w -gt $s0.lens.w * 1.3) ("at rest $($s0.lens.w) px, on its way $($s1.lens.w) px")
 Start-Sleep -Milliseconds 900
 $s2 = State
-Check 'D14 and settles there' ($s2.lens.x -gt $s0.lens.x + 40 -and [math]::Abs($s2.lens.w - $s0.lens.w) -le 1) ($s2.lens | ConvertTo-Json -Compress)
+Check 'D13 moving on, the swell lags behind like liquid' ($s1.weight.x -gt $s0.weight.x -and $s1.weight.x -lt $s2.weight.x - 10) ("from $($s0.weight.x) px: $($s1.weight.x) px after 70 ms, then $($s2.weight.x) px")
+Check 'D14 and settles under the pointer' ($s2.weight.x -gt $s0.weight.x + 40 -and [math]::Abs($s2.weight.swell - $s0.weight.swell) -le 1) ($s2.weight | ConvertTo-Json -Compress)
 Main-Post $M.Point 1 0 900
 $s = State
-Check 'D15 pressing squashes it' ($s.lens.squash -gt 0.9) ($s.lens | ConvertTo-Json -Compress)
+Check 'D15 pressing pushes the glass in' ($s.weight.swell -lt 0) ($s.weight | ConvertTo-Json -Compress)
 Main-Post $M.Point 0 0 100
 Main-Post $M.Hover 9999 0 900
 $s = State
-Check 'D16 it goes when the pointer leaves' ($s.lens.on -eq 0 -and $s.lens.squash -lt 0.05) ($s.lens | ConvertTo-Json -Compress)
-# Previews: hover, then close one window from its preview.
+Check 'D16 it goes when the pointer leaves' ($s.weight.on -eq 0 -and $s.weight.swell -eq 0) ($s.weight | ConvertTo-Json -Compress)# Previews: hover, then close one window from its preview.
 Main-Post $M.Hover $ni 0 600
 $s = State
 Check 'P-1 hovering shows each window''s preview' ($s.popup.previews.Count -eq 2) (($s.popup.previews) -join ', ')

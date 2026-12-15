@@ -222,7 +222,8 @@ fn draw_all(app: &mut App) {
             app.place_bar(i);
             app.bars[i].dirty = false;
         }
-        let (w, h) = (app.bars[i].w as u32, app.bars[i].h as u32);
+        let (w, h) = (app.bars[i].w as u32, (app.bars[i].h + app.bars[i].room) as u32);
+        view::step_weight(app, i);
         make_liquid(app, i);
         if app.bars[i].surface.is_none() {
             app.bars[i].surface = app.gfx.surface(app.bars[i].hwnd, w, h).ok();
@@ -243,6 +244,8 @@ fn draw_all(app: &mut App) {
     }
     if app.launcher.open && app.launcher.dirty {
         app.launcher.dirty = false;
+        let l = &app.launcher;
+        glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
         let (w, h) = (app.launcher.w as u32, app.launcher.h as u32);
         if app.launcher.surface.is_none() {
             app.launcher.surface = app.gfx.surface(app.launcher.hwnd, w, h).ok();
@@ -257,6 +260,8 @@ fn draw_all(app: &mut App) {
     }
     if app.popup.kind.is_some() && app.popup.dirty {
         app.popup.dirty = false;
+        let p = &app.popup;
+        glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
         let (w, h) = (app.popup.w as u32, app.popup.h as u32);
         if app.popup.surface.is_none() {
             app.popup.surface = app.gfx.surface(app.popup.hwnd, w, h).ok();
@@ -289,22 +294,43 @@ fn glass_shot() -> bool {
 /// The strip of screen a dock's live glass is made from: the dock and a little around it (the
 /// edges bend what lies just beyond them, the blur reaches a little further), down to the
 /// bottom (where it slides). Opened again when the dock changes size.
-fn behind_band(b: &ui::Bar) -> RECT {
+fn behind_band(app: &App, i: usize) -> RECT {
+    let b = &app.bars[i];
     let a = b.screen.area;
     let reach = (48.0 * b.screen.scale) as i32;
-    RECT { left: (b.x - reach).max(a.left), top: (b.y - reach).max(a.top), right: (b.x + b.w + reach).min(a.right), bottom: (b.y + b.h + reach).min(a.bottom).max(b.y + 1) }
+    let mut r = RECT { left: b.x - reach, top: b.y - b.room - reach, right: b.x + b.w + reach, bottom: b.y + b.h + reach };
+    // The launcher and pop-ups over this dock's screen are glass too: the band reaches them.
+    let on_screen = |x: i32, y: i32| x >= a.left && x < a.right && y >= a.top && y < a.bottom;
+    let mut add = |x: i32, y: i32, w: i32, h: i32| {
+        if w > 0 && h > 0 && on_screen(x + w / 2, y + h / 2) {
+            r = RECT { left: r.left.min(x - reach), top: r.top.min(y - reach), right: r.right.max(x + w + reach), bottom: r.bottom.max(y + h + reach) };
+        }
+    };
+    if app.launcher.open {
+        let l = &app.launcher;
+        add(l.x, l.y, l.w, l.h);
+    }
+    if app.popup.kind.is_some() {
+        let p = &app.popup;
+        add(p.x, p.y, p.w, p.h);
+    }
+    RECT { left: r.left.max(a.left), top: r.top.max(a.top), right: r.right.min(a.right), bottom: r.bottom.min(a.bottom).max(b.y + 1) }
 }
 
 /// Opens dock `i`'s live picture of what is behind it, if it has none (at most every 3 s
 /// after a failure: a locked screen, a display change).
 fn open_behind(app: &mut App, i: usize) {
     let b = &app.bars[i];
-    if !live_glass(app.qa) || b.h == 0 || b.shown <= 0.0 || b.covered {
+    // (Over a full-screen window the dock is up only for the launcher or a panel.)
+    if !live_glass(app.qa) || b.h == 0 || b.shown <= 0.0 {
         return;
     }
-    let band = behind_band(&app.bars[i]);
+    let band = behind_band(app, i);
     let b = &mut app.bars[i];
-    if b.behind.as_ref().is_some_and(|x| x.band != band) {
+    if let Some(x) = b.behind.as_mut()
+        && x.band != band
+        && !app.gfx.behind_reband(x, band)
+    {
         b.behind = None;
         b.behind_tried = -1e9;
     }
@@ -325,6 +351,21 @@ fn open_behind(app: &mut App, i: usize) {
     }
 }
 
+/// Makes sure the live picture behind the dock on the screen at (`x`, `y`) reaches the
+/// launcher or pop-up there (their glass is made from it).
+fn glass_behind(app: &mut App, x: i32, y: i32) {
+    let on = app.bars.iter().position(|b| {
+        let a = b.screen.area;
+        x >= a.left && x < a.right && y >= a.top && y < a.bottom
+    });
+    if let Some(i) = on {
+        open_behind(app, i);
+        if app.bars[i].behind.is_some() {
+            start_behind_timer(app.main);
+        }
+    }
+}
+
 /// While a dock with live glass is up: looks for a new picture of what is behind it.
 pub fn start_behind_timer(main: HWND) {
     if !BEHIND_TIMER.get() {
@@ -338,21 +379,36 @@ fn poll_behind(app: &mut App) -> bool {
     let mut any = false;
     for i in 0..app.bars.len() {
         let b = &mut app.bars[i];
-        if b.shown <= 0.0 || b.covered {
+        if b.shown <= 0.0 {
             continue;
         }
         let Some(x) = b.behind.as_mut() else { continue };
-        if x.has_frame && glass_shot() {
-            // The picture is kept: the dock may now be captured (for checking its look).
-            // SAFETY: a display setting on our own window.
+        if x.has_frame && x.fresh && glass_shot() {
+            // The picture is kept: the dock and panels may now be captured (to check the look).
+            // SAFETY: a display setting on our own windows.
             unsafe {
+                // (Only those up now: one opened later waits for its own fresh picture.)
                 let _ = SetWindowDisplayAffinity(b.hwnd, WDA_NONE);
+                if app.launcher.open {
+                    let _ = SetWindowDisplayAffinity(app.launcher.hwnd, WDA_NONE);
+                }
+                if app.popup.kind.is_some() {
+                    let _ = SetWindowDisplayAffinity(app.popup.hwnd, WDA_NONE);
+                }
             }
             continue;
         }
         any = true;
         match app.gfx.behind_poll(x) {
-            Ok(true) => b.dirty = true,
+            Ok(true) => {
+                if !std::mem::replace(&mut b.glass_seen, true) {
+                    log("live glass first picture");
+                }
+                b.dirty = true;
+                // The launcher and pop-ups show the same picture.
+                app.launcher.dirty |= app.launcher.open;
+                app.popup.dirty |= app.popup.kind.is_some();
+            }
             Ok(false) => {}
             Err(e) => {
                 log(&format!("live glass lost: {e}"));
@@ -375,15 +431,18 @@ fn make_liquid(app: &mut App, i: usize) {
         start_behind_timer(app.main);
     }
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
+        let shape = view::dock_shape(&app.bars[i]);
+        let rest = liquid::Shape { swell: 0.0, at: 0.0, ..shape };
         let b = &mut app.bars[i];
-        let (w, h) = (b.w.max(1), b.h.max(1));
-        if b.maps_at != (w, h) || !app.gfx.has_raw(&format!("light:{i}")) {
-            b.maps_at = (w, h);
+        if b.maps_for != Some(shape) || !app.gfx.has_raw(&format!("light:{i}")) {
+            b.maps_for = Some(shape);
             let s = b.screen.scale;
-            let r = view::DOCK_R * s;
-            let (wu, hu) = (w as usize, h as usize);
-            let light = liquid::light(wu, hu, r, s);
-            let bend = liquid::displacement(wu, hu, r, s, 2.0 * liquid::max_bend(s) + 2.0);
+            let (w, h) = (b.w.max(1) as usize, (b.h + b.room).max(1) as usize);
+            if b.rest_maps.as_ref().is_none_or(|(r, _)| *r != rest) {
+                b.rest_maps = Some((rest, liquid::glass_maps(w, h, &rest, s, liquid::bend_scale(s))));
+            }
+            let Some((_, at_rest)) = &b.rest_maps else { return };
+            let (bend, light) = liquid::swell_maps(w, h, &shape, s, liquid::bend_scale(s), at_rest);
             app.gfx.put_raw(&format!("light:{i}"), w as u32, h as u32, &light);
             app.gfx.put_raw(&format!("bend:{i}"), w as u32, h as u32, &bend);
         }
@@ -504,6 +563,7 @@ fn make_bars(app: &mut App) {
         // The dock draws its own glass (`liquid`): no system blur, no DWM corners or border.
         glass::plain(hwnd);
         let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
+        let room = (size::ROOM * screen.scale) as i32;
         let a = screen.area;
         let edge = if auto {
             let e = create(c.edge, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!(""));
@@ -520,7 +580,7 @@ fn make_bars(app: &mut App) {
         if appbar_on {
             appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
         }
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_at: (0, 0), drop_lr: (0.0, 0.0), drop_v: (0.0, 0.0), light_on: 0.0, squash: 0.0, squash_v: 0.0, lens_t: 0.0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
         // The dock is left out of screen captures, its own included: its glass shows what is
         // behind it, not itself. (So screenshots don't show the dock either.)
         if live_glass(app.qa) {
@@ -866,9 +926,18 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             if let Some(spot) = Spot::from_code(w.0) {
                 app.hover = Some((0, spot));
                 app.hover_popup(0, spot);
+                // The pointer's weight sits on the middle of the spot (window pixels).
+                if let Some(b) = app.bars.first_mut()
+                    && let Some((_, r)) = b.hits.iter().find(|(s, _)| *s == spot)
+                {
+                    b.pointer = Some((r.x + r.w / 2.0, b.room as f32 + r.y + r.h / 2.0));
+                }
             } else {
                 app.hover = None;
                 app.hide_popup();
+                if let Some(b) = app.bars.first_mut() {
+                    b.pointer = None;
+                }
             }
             app.dirty_bars();
             Some(LRESULT(0))
@@ -947,6 +1016,10 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_MOUSEMOVE => {
             track_leave(hwnd);
             let spot = app.spot_at(i, x as f32, y as f32);
+            // The pointer weighs on the glass wherever it is on the dock.
+            let b = &mut app.bars[i];
+            b.pointer = (y >= b.room).then_some((x as f32, y as f32));
+            b.dirty = true;
             if let Some((pb, Spot::Item(n), px)) = app.press
                 && pb == i
                 && app.drag.is_none()
@@ -988,6 +1061,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
+            app.bars[i].pointer = None;
+            app.bars[i].dirty = true;
             if app.press.is_none() {
                 app.hover = None;
                 kill_timer(app.main, T_HOVER);
@@ -1494,6 +1569,14 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
     view::glass(popup, false);
+    if live_glass(qa) {
+        // Their glass shows what is behind them too, so captures leave them out (as the dock).
+        // SAFETY: a display setting on our own windows.
+        unsafe {
+            let _ = SetWindowDisplayAffinity(launcher, WDA_EXCLUDEFROMCAPTURE);
+            let _ = SetWindowDisplayAffinity(popup, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
     let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
     let store = store::Store::open(&data);
     let entries = apps::load_entries(&cache);
@@ -1512,7 +1595,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         gfx,
         main,
         bars: Vec::new(),
-        launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0 },
+        launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0 },
         popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
         tracker,
         entries,

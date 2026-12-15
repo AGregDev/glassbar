@@ -21,9 +21,11 @@ each screen. It does what the taskbar does, faster, and nothing else.
 - **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
   bottom under the dock, or the Windows key, brings it up.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, smooth corners). The button under the pointer sits in a drop of liquid glass
-  that flows between buttons with weight: it stretches, thins, overshoots and squashes. Without the live picture it uses the wallpaper. The panels
-  use the system blur with Windows' own corners.
+  a rim of light, a colour fringe, smooth corners). The pointer weighs on it: the top edge swells
+  under the pointer, follows it on a spring and is pushed in by a press. The launcher and panels
+  are the same live glass. Without the live picture the dock uses the wallpaper and the panels
+  the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
+  a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
