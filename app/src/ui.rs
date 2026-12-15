@@ -1493,6 +1493,12 @@ impl App {
             let _ = SetWindowPos(self.launcher.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
         }
         crate::platform::focus(self.launcher.hwnd);
+        // In front is not enough: with no window holding the keyboard focus, keys arrive as
+        // system keys (Alt+key) and the search box gets nothing.
+        // SAFETY: our own window, on this thread.
+        unsafe {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.launcher.hwnd));
+        }
         self.launcher.dirty = true;
         crate::refresh_scan(self);
     }
