@@ -52,6 +52,13 @@ fn user_text(key: &str, name: &str) -> Option<String> {
 /// The wallpaper file, how Windows fits it, and the colour around it (BGR), as the user's
 /// settings say. Read from the registry, not from Explorer: no cross-process call.
 fn wallpaper(_screen: &Screen) -> (Option<String>, Position, [u8; 3]) {
+    // A QA run can be given a picture to stand in for the wallpaper (qa\media.ps1 uses its own
+    // backdrop, so README pictures show nothing of this PC's).
+    if crate::qa()
+        && let Ok(p) = std::env::var("GLASSBAR_WALLPAPER")
+    {
+        return (Some(p), Position::Fill, [0, 0, 0]);
+    }
     let path = user_text("Control Panel\\Desktop", "WallPaper").filter(|s| !s.is_empty());
     let tile = user_text("Control Panel\\Desktop", "TileWallpaper").as_deref() == Some("1");
     let fit = match user_text("Control Panel\\Desktop", "WallpaperStyle").as_deref() {

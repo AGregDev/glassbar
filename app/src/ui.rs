@@ -179,6 +179,8 @@ pub enum PopupSpot {
     Output(usize),
     /// The sound page: an app's mute button.
     AppMute(usize),
+    /// The power panel: lock, sign out, sleep, restart, shut down.
+    Power(usize),
 }
 
 /// The control center's and calendar's buttons.
@@ -222,12 +224,15 @@ pub enum PopupKind {
     Calendar { month: i32 },
     /// The control center's second page: the outputs and each app's volume.
     Sound,
+    /// Lock, sign out, sleep, restart, shut down: a page of the control center (`back`), or a
+    /// panel of its own over the launcher's power button.
+    Power { back: bool },
 }
 
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound)
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. })
     }
 }
 
@@ -296,7 +301,6 @@ pub enum MenuOn {
     Item(usize),
     Bar,
     LauncherRow(usize),
-    Power,
 }
 
 /// Menu command numbers.
@@ -316,7 +320,6 @@ pub mod cmd {
     pub const WEB_DDG: u32 = 27;
     pub const WEB_OFF: u32 = 28;
     pub const QUIT: u32 = 29;
-    pub const POWER: u32 = 40;
     pub const RECENT: u32 = 1000;
 }
 
@@ -503,6 +506,12 @@ impl App {
             }
         } else if let Some(a) = &it.aumid {
             sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+        }
+        // QA's stand-ins are all glassbar.exe; the icon they were given is on the window.
+        if self.qa
+            && let Some(&w) = it.windows.first()
+        {
+            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
         }
         if let Some(e) = &it.exe {
             sources.push(IconSource::Exe(e.clone()));
@@ -797,7 +806,7 @@ impl App {
                 }
             }
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => {
-                if press != Press::Right && !matches!(was, Some(PopupKind::Control | PopupKind::Sound)) {
+                if press != Press::Right && !matches!(was, Some(PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })) {
                     self.open_panel(bar, PopupKind::Control, spot);
                 }
             }
@@ -1064,11 +1073,6 @@ impl App {
                     open_location(&exe);
                 }
             }
-            (Some(MenuOn::Power), n) if (cmd::POWER..cmd::POWER + 5).contains(&n) => {
-                let p = [crate::platform::Power::Lock, crate::platform::Power::SignOut, crate::platform::Power::Sleep, crate::platform::Power::Restart, crate::platform::Power::ShutDown][(n - cmd::POWER) as usize];
-                self.close_launcher();
-                crate::platform::power(p);
-            }
             (_, cmd::TASK_MANAGER) => {
                 apps::launch(&Launch::Open("taskmgr.exe".into()), false);
             }
@@ -1228,7 +1232,7 @@ impl App {
     /// The control center grows or shrinks (brightness found, a track started), keeping its
     /// bottom edge where it is.
     fn fit_panel(&mut self) {
-        let Some(kind) = self.popup.kind.clone().filter(|k| matches!(k, PopupKind::Control | PopupKind::Sound)) else { return };
+        let Some(kind) = self.popup.kind.clone().filter(|k| matches!(k, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })) else { return };
         let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         if (w, h) == (self.popup.w, self.popup.h) {
@@ -1297,6 +1301,7 @@ impl App {
                 status::open("ms-settings:bluetooth");
             }
             tile::SOUND_SETTINGS => self.sound_page(true),
+            // Back from the sound or power page.
             tile::BACK => self.sound_page(false),
             tile::MORE_SOUND => {
                 self.hide_popup();
@@ -1318,12 +1323,10 @@ impl App {
                 status::open("ms-settings:");
             }
             tile::POWER => {
-                let r = self.popup.hits.iter().find(|(s, _)| *s == PopupSpot::Tile(tile::POWER)).map_or(Rect::default(), |(_, r)| *r);
-                let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + r.y as i32);
-                use crate::platform::Power;
-                let m = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].iter().enumerate().map(|(n, p)| line(cmd::POWER + n as u32, p.name())).collect();
-                let owner = self.popup.hwnd;
-                self.open_menu(owner, x, y, m, MenuOn::Power);
+                crate::log("panel Power");
+                self.popup.kind = Some(PopupKind::Power { back: true });
+                self.popup.hover = None;
+                self.fit_panel();
             }
             tile::PREVIOUS => self.media_command(crate::media::Cmd::Previous),
             tile::PLAY => self.media_command(crate::media::Cmd::Toggle),
@@ -1522,6 +1525,13 @@ impl App {
                         self.sound_tick();
                         self.status_tick();
                     }
+                }
+            }
+            (Some(PopupKind::Power { .. }), PopupSpot::Power(n)) => {
+                use crate::platform::Power;
+                if let Some(p) = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].get(n).copied() {
+                    self.put_everything_away();
+                    crate::platform::power(p);
                 }
             }
             (Some(PopupKind::Sound), PopupSpot::AppMute(n)) => {
@@ -1926,11 +1936,28 @@ impl App {
         self.open_menu(owner, x, y, m, MenuOn::LauncherRow(r));
     }
 
+    /// The launcher's power button: the power panel just above it, its right edge on the
+    /// button's (`x`, `y`: the button's top right corner on the screen).
     pub fn power_menu(&mut self, x: i32, y: i32) {
-        use crate::platform::Power;
-        let m = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].iter().enumerate().map(|(n, p)| line(cmd::POWER + n as u32, p.name())).collect();
-        let owner = self.launcher.hwnd;
-        self.open_menu(owner, x, y, m, MenuOn::Power);
+        if self.popup.kind == Some(PopupKind::Power { back: false }) {
+            self.hide_popup();
+            return;
+        }
+        let s = self.launcher.scale;
+        let kind = PopupKind::Power { back: false };
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        crate::log("panel Power");
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        self.popup.hover = None;
+        (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        self.popup.dirty = true;
+        crate::start_panel_timer(self.main);
     }
 
     // ---------- QA ----------
@@ -1956,6 +1983,7 @@ impl App {
                 "tiles": self.popup.hits.iter().filter_map(|(s, _)| match s { PopupSpot::Tile(t) => Some(*t), _ => None }).collect::<Vec<_>>(),
             } }),
             Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
+            Some(PopupKind::Power { back }) => json!({ "power": { "back": back, "rows": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Power(_))).count() } }),
             Some(PopupKind::Sound) => json!({ "sound": {
                 "outputs": self.mixer.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
                 "default": self.mixer.outputs.iter().find(|o| self.mixer.default.as_deref() == Some(&o.id)).map(|o| o.name.clone()),

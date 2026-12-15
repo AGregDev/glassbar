@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -223,7 +223,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Launcher => app.launcher.open,
             Spot::Chevron => app.popup.kind == Some(PopupKind::Overflow),
             Spot::Clock => matches!(app.popup.kind, Some(PopupKind::Calendar { .. })),
-            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => matches!(app.popup.kind, Some(PopupKind::Control | PopupKind::Sound)),
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => matches!(app.popup.kind, Some(PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })),
             _ => false,
         };
         let hovered = app.hover == Some((i, *spot));
@@ -584,6 +584,7 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
         PopupKind::Control => crate::panels::control_size(app, s),
         PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
         PopupKind::Sound => crate::panels::sound_size(app, s),
+        PopupKind::Power { back } => crate::panels::power_size(*back, s),
     }
 }
 
@@ -654,6 +655,7 @@ pub fn draw_popup(app: &mut App) {
         PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
         PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),
         PopupKind::Sound => crate::panels::draw_sound(app, w, s, &mut hits),
+        PopupKind::Power { back } => crate::panels::draw_power(app, *back, w, s, &mut hits),
     }
     app.popup.hits = hits;
 }

@@ -1,11 +1,55 @@
+<div align="center">
+
+<img src="assets/icon.png" width="88" alt="Glassbar">
+
 # Glassbar
 
-A floating glass dock that replaces the Windows 11 taskbar. It has everything the taskbar
-does, and a Windows key that opens search the moment you press it. Its glass shows what is
-really behind it, bent at the edges like a thick pane that splits light into colours, and it
-swells like liquid under the weight of your pointer. The launcher and panels are the same glass. No system monitors, no phone link, no widgets.
+**A floating glass dock that replaces the Windows 11 taskbar.**<br>
+Everything the taskbar does, a Windows key that opens search the moment you press it,<br>
+and glass that shows what is really behind it. No widgets, no system monitors, no phone link.
 
-![The dock](docs/screenshots/dock.png)
+[![Release](https://img.shields.io/github/v/release/AGregDev/glassbar?style=flat-square&color=f0a24b&labelColor=1c1a18)](https://github.com/AGregDev/glassbar/releases/latest)
+[![Windows 11](https://img.shields.io/badge/Windows-11-efe9de?style=flat-square&labelColor=1c1a18)](#install)
+[![QA](https://img.shields.io/badge/QA-78%2F78-efe9de?style=flat-square&labelColor=1c1a18)](QA.md)
+[![Hidden](https://img.shields.io/badge/hidden-0%25%20CPU-efe9de?style=flat-square&labelColor=1c1a18)](#small-and-quiet)
+[![Works with Sofa](https://img.shields.io/badge/works%20with-Sofa-efe9de?style=flat-square&labelColor=1c1a18)](https://github.com/AGregDev/sofa)
+[![License: MIT](https://img.shields.io/badge/license-MIT-efe9de?style=flat-square&labelColor=1c1a18)](LICENSE)
+
+[**Download**](https://github.com/AGregDev/glassbar/releases/latest) · [Install](#install) · [What it does](#what-it-does) · [Controller](#controller) · [Build from source](#build-and-test)
+
+<br>
+
+<img src="docs/demo.webp" width="100%" alt="The pointer moving along the dock and pressing a button">
+
+</div>
+
+<br>
+
+## Why Glassbar
+
+The Windows 11 taskbar is a strip glued to the bottom of the screen, and the Start menu
+makes you wait before you can type. Glassbar is one small native program (Rust, Direct2D, no
+browser engine) that puts a single glass dock in its place: apps, windows, tray, sound,
+power and search in one row that stays out of sight until you reach for it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/launcher.jpg" alt="The launcher over the dock"><br><b>Press Win and type.</b> The search box has the cursor before the panel finishes opening. Apps, Settings pages, system tools, sums, a Run line, files and the web.</td>
+    <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, volume, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
+    <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/previews.jpg" alt="Live window previews"><br><b>Live previews.</b> Hover a button to see its windows, switch to one or close it from there.</td>
+    <td><img src="docs/screenshots/power.jpg" alt="The power panel"><br><b>Power in one place.</b> Lock, sign out, sleep, restart and shut down, in the same glass as the rest.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/calendar.jpg" alt="The calendar"><br><b>Calendar.</b> The clock opens the time, the date and the month, with Windows' notifications one click away.</td>
+    <td><img src="docs/screenshots/controller.jpg" alt="The dock with a controller's focus ring"><br><b>Controller.</b> PS or Xbox brings the dock up; the D-pad walks its buttons. With Sofa running, the button belongs to Sofa.</td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -14,63 +58,63 @@ swells like liquid under the weight of your pointer. The launcher and panels are
   clicking again minimizes it, or moves to its next window. Middle click or Shift+click opens a
   new window; Ctrl+Shift+click runs it as administrator. Drag to reorder pins. Win+1…9 open
   the buttons in order. A window asking for attention turns its dot amber.
-- **Previews.** Hover a button to see its windows, and close any of them from there.
 - **Right-click menu.** Recent files, a new window, Run as administrator, Open file location,
   Pin or Unpin, and Close.
-- **Windows key search.** Press Win and type. You get apps, Settings pages, system tools
-  (Device Manager, Control Panel and others) and sums (Enter copies the result). There's also a
-  Run line, and the search can carry on in Windows' file search or on the web. Win with another
-  key (Win+E, Win+R, Win+V, Win+Shift+S…) works as it always has.
-
-  ![Search](docs/screenshots/launcher-search.png)
-
 - **Notification area.** Programs' tray icons, with hidden ones behind an arrow, and network,
   volume (scroll to change), battery, clock and date.
-- **Control center.** Network, volume or battery opens it: switch Wi-Fi and Bluetooth (the
-  arrow opens their Settings page), set the volume and mute, set the screen's brightness (on
-  screens that allow it over DDC/CI), play, pause and skip what is playing, take a screenshot,
-  open Settings, and lock, sleep, restart or shut down.
-
-  ![Control center](docs/screenshots/control.png)
-
-- **Calendar.** The clock opens the time, the date and the month, with Windows' notifications
-  one click away.
 - **Now playing.** While music or a video plays (Spotify, a browser, any player Windows knows),
-  the dock shows its art and title with a play and pause button.
-- **Hides until you want it.** The dock stays out of sight until the pointer touches the bottom
-  of the screen under it, or you press Win; maximized windows get the whole screen. (Turn this
-  off in the dock's right-click menu to keep it up.)
+  the dock shows its title with a play and pause button.
+- **One Start key for everything.** Win opens search. With a panel or menu open, Win puts
+  everything away at once: the panel, the menu and the dock.
+- **Hides until you want it.** The dock slides away and comes back when the pointer touches the
+  bottom of the screen under it, every time, after sleep and display changes too. Maximized
+  windows get the whole screen. Turn it off in the dock's right-click menu to keep it up.
 - **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
-  at its thick edges, with a rainbow fringe where light splits. The pointer has weight: the
-  dock's top edge swells up under it and what is behind gets larger there; moving along, the
-  swell lags behind, heaps up, overshoots and settles, and pressing pushes it in. The launcher,
-  control center, calendar and previews are the same glass, a little frostier so text reads.
-  Without the live picture (a remote session) the dock's glass is made from the wallpaper and
-  the panels use the system blur. The live glass leaves the dock and panels out of screenshots
-  (they would otherwise show themselves).
+  at its thick edges. The pointer has weight: the top edge swells under it, lags, overshoots and
+  settles, and pressing pushes it in. The launcher and panels are the same glass, a little
+  frostier so text reads. Without the live picture (a remote session) the glass is made from
+  the wallpaper.
 - **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits next to
   Task View: one click opens the couch home screen or brings it back.
 - **Task View, Show desktop, Task Manager.** All from the dock.
-- **Settings** are in the dock's right-click menu: hide automatically, show on all displays,
-  start with Windows, and which search engine the web search uses.
 
 Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
 and also if Glassbar is ended in Task Manager or crashes: a small guard process watches for that.
 
+## Controller
+
+An Xbox controller or a DualSense (USB or Bluetooth) drives the dock while
+[Sofa](https://github.com/AGregDev/sofa) is not running.
+
+| Button | Does |
+| --- | --- |
+| PS / Xbox | Brings the dock up with a focus ring, or puts it away |
+| D-pad left / right | Moves along the dock |
+| ✕ / A | Opens the app, panel or launcher under the ring |
+| ○ / B | Closes the panel, or puts the dock away |
+| Options / Menu | Opens the launcher |
+
+Once Sofa starts, Glassbar lets go of the controller, and the PS button opens Sofa as before.
+
+## Small and quiet
+
+Hidden, the dock takes no CPU and about 4 MB of memory in use: the screen picture is dropped as
+soon as it slides away, so it never gets between a full-screen game and the screen. Shown, it
+looks at what is behind it at most 15 times a second and draws again only when that changed.
 The dock is left out of screenshots and screen recordings (that is how its glass sees what is
 behind it without seeing itself).
-
-Hidden, it takes no CPU and about 4 MB of memory in use. Shown, it looks at what is behind it
-at most 15 times a second and draws again only when that changed.
 
 ## Install
 
 Download `Glassbar-Setup-<version>.exe` from
-[Releases](https://github.com/AGregDev/glassbar/releases) and run it. It installs for your
+[Releases](https://github.com/AGregDev/glassbar/releases/latest) and run it. It installs for your
 user only (no administrator rights), starts with Windows, and shows up in Installed apps for
 uninstalling. The setup isn't signed, so SmartScreen may ask once.
 
-## Not in 0.1 yet
+Each release also has `Glassbar-<version>-with-Sofa-<version>.zip`: both setups in one download,
+for a PC that is both a desk and a couch.
+
+## Not in this version yet
 
 - Badges and progress bars on buttons. Apps send these to Explorer's taskbar, which Glassbar
   can't read.
@@ -86,11 +130,16 @@ cargo build --release
 cargo test
 powershell -NoProfile -ExecutionPolicy Bypass -File qa\qa.ps1       # the full flow, in QA mode
 powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1  # the installed build
+powershell -NoProfile -ExecutionPolicy Bypass -File qa\media.ps1    # the pictures in this README
 ```
 
 The QA run starts Glassbar in a mode that leaves your real taskbar, keyboard and settings alone.
-It opens made-up program windows and works through the dock, previews, menus, tray, search and
-settings. It also measures start-up time, memory and idle CPU. [QA.md](QA.md) has the results.
+It opens made-up program windows and works through the dock, previews, menus, tray, search,
+sound, power, the controller and settings. It also measures start-up time, memory and idle CPU.
+[QA.md](QA.md) has the results.
+
+The README pictures come from that same QA run, over a backdrop drawn by `qa\media.ps1` and with
+only Windows' built-in apps listed, so they show nothing of the PC they were made on.
 
 ## License
 

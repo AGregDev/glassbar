@@ -25,12 +25,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 
 `glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
 `--restore` (gives Windows' taskbar back), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
-and `--standin <name> [--aumid <id>] [--tray]` (a made-up program window for QA). Named
+and `--standin <name> [--aumid <id>] [--tray] [--icon <exe>]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
 Debug switches (environment variables, for finding a fault by turning one part off):
 `GLASSBAR_BISECT_A` turns the live glass off; `GLASSBAR_BISECT_C` never attaches input threads in
-`platform::focus`.
+`platform::focus`. For the README pictures (`qa\media.ps1` sets them): `GLASSBAR_WALLPAPER=<png>`
+makes a QA run's glass from that picture instead of the wallpaper, and `GLASSBAR_MEDIA=1` makes
+`qa.ps1` record the dock's animation frames into `shots\demo\`. Stand-ins take `--icon <exe>`.
+
+The README pictures never show this PC: the backdrop is drawn by the script, a QA run lists only
+Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and track are made up.
 
 ## Layout
 
@@ -44,6 +49,8 @@ Debug switches (environment variables, for finding a fault by turning one part o
 | `app/src/liquid.rs` | the dock's liquid glass: its shape, bend map and light; the wallpaper version |
 | `app/src/panels.rs` | the control center and the calendar (layout and drawing) |
 | `app/src/controls.rs` | radios, network name, brightness (DDC/CI), on short threads |
+| `app/src/mixer.rs` | sound outputs (policy config interface) and each app's volume and mute (audio sessions) |
+| `app/src/pad.rs` | controllers: XInput (Guide via ordinal 100) and DualSense over HID on their own threads; let go while Sofa runs |
 | `app/src/media.rs` | what is playing (Windows' media sessions), on the `media` thread |
 | `app/src/tasks.rs` | open windows (Alt-Tab rules, cloaking, app IDs), activate, minimize, close |
 | `app/src/apps.rs` | pins, Start menu entries, which window belongs to which app, launching, the `icons` thread |
@@ -57,6 +64,7 @@ Debug switches (environment variables, for finding a fault by turning one part o
 | `app/src/store.rs` | `%APPDATA%\glassbar\glassbar.json` |
 | `app/src/startmenu.rs` | Start menu enumeration and icons; runs only in the `--scan` child |
 | `qa/qa.ps1`, `qa/desktop.ps1` | the automated QA run and the desktop checks |
+| `qa/media.ps1` | the README pictures: QA run over a drawn backdrop, shots placed on it, `docs/screenshots/*.jpg` and `docs/demo.webp` (needs ffmpeg) |
 | `qa/glass-sample.ps1` | renders the dock's glass from this PC's wallpaper to `shots\` (for working on the look) |
 
 ## Rules that keep Glassbar working

@@ -7,8 +7,9 @@ A release passes all of these:
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
    buttons (B), the Sofa button (D11), the pointer's weight on the glass (D12–D16), the control center, calendar
-   and now playing (C4–C12), the launcher (L),
-   settings (C1–C3), closing windows (W), performance (F),
+   and now playing (C4–C12), the sound page with outputs and each app's volume (C13–C17), Win
+   putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
+   the launcher (L), settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
    on a locked, sleeping or unattended PC they are skipped. Run it from a window at the desk

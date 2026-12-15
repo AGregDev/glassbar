@@ -19,6 +19,18 @@ pub struct Entry {
     pub exe: Option<String>,
 }
 
+/// Apps that come with Windows: a QA run lists only these (when this PC has them), so its
+/// screenshots show the same apps on any PC and nothing of what this one has installed.
+const BUILT_IN: &[&str] = &[
+    "Calculator", "Camera", "Clock", "Command Prompt", "Control Panel", "File Explorer", "Media Player", "Microsoft Edge", "Microsoft Store", "Notepad", "Paint",
+    "Photos", "Settings", "Snipping Tool", "Task Manager", "Terminal", "Windows PowerShell",
+];
+
+pub fn only_built_in(entries: Vec<Entry>) -> Vec<Entry> {
+    let kept: Vec<Entry> = entries.iter().filter(|e| BUILT_IN.iter().any(|b| b.eq_ignore_ascii_case(&e.name))).cloned().collect();
+    if kept.len() >= 5 { kept } else { entries }
+}
+
 pub fn load_entries(cache: &Path) -> Vec<Entry> {
     let Ok(text) = std::fs::read_to_string(cache.join("startmenu.json")) else { return Vec::new() };
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };

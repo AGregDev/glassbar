@@ -250,6 +250,43 @@ pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     hits.push((PopupSpot::Tile(tile::MORE_SOUND), link));
 }
 
+// ---------- Power ----------
+
+const POWER_ROWS: [(&str, &str); 5] = [("lock", "Lock"), ("user", "Sign out"), ("sleep", "Sleep"), ("restart", "Restart"), ("shutdown", "Shut down")];
+const POWER_W: f32 = 220.0;
+
+pub fn power_size(back: bool, s: f32) -> (f32, f32) {
+    let head = if back { HEAD_H } else { 0.0 };
+    let w = if back { CONTROL_W } else { POWER_W };
+    (w * s, (8.0 + head + POWER_ROWS.len() as f32 * OUT_H + 8.0) * s)
+}
+
+pub fn draw_power(app: &mut App, back: bool, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
+    let hover = app.popup.hover;
+    let p = if back { PAD * s } else { 14.0 * s };
+    let mut y = 8.0 * s;
+    if back {
+        let b = Rect::new(p - 8.0 * s, y + 4.0 * s, 36.0 * s, 36.0 * s);
+        if hover == Some(PopupSpot::Tile(tile::BACK)) {
+            app.gfx.fill(b, HOVER, 10.0 * s);
+        }
+        draw_icon(app, "chevronLeft", centered(b, 18.0 * s), TEXT, s);
+        hits.push((PopupSpot::Tile(tile::BACK), b));
+        app.gfx.text("Power", b.right() + 6.0 * s, y + 12.0 * s, w - b.right() - p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+        y += HEAD_H * s;
+    }
+    for (n, (icon, name)) in POWER_ROWS.iter().enumerate() {
+        let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
+        if hover == Some(PopupSpot::Power(n)) {
+            app.gfx.fill(r, HOVER, 10.0 * s);
+        }
+        draw_icon(app, icon, Rect::new(p, y + 10.0 * s, 20.0 * s, 20.0 * s), TEXT, s);
+        app.gfx.text(name, p + 32.0 * s, y + 11.0 * s, w - 2.0 * p - 32.0 * s, 13.0 * s, 400, TEXT, Align::Left, 1, 0.0);
+        hits.push((PopupSpot::Power(n), r));
+        y += OUT_H * s;
+    }
+}
+
 /// A slider: a thin track, filled up to `v` (0 to 1), and a round knob.
 fn draw_slider(app: &mut App, r: Rect, v: f32, held: bool, s: f32) {
     let v = v.clamp(0.0, 1.0);

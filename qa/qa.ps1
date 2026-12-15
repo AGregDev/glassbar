@@ -94,7 +94,7 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29 }
 
@@ -134,8 +134,8 @@ function Type-Text([string]$s) {
   Start-Sleep -Milliseconds 250
 }
 
-function Shot([IntPtr]$win, [string]$name) {
-  Start-Sleep -Milliseconds 400
+function Shot([IntPtr]$win, [string]$name, [int]$settle = 400, [string]$dir = $Out) {
+  Start-Sleep -Milliseconds $settle
   $r = New-Object QaWin+RECT
   [QaWin]::GetWindowRect($win, [ref]$r) | Out-Null
   if ($r.R - $r.L -le 0 -or $r.B - $r.T -le 0) { return }
@@ -146,8 +146,10 @@ function Shot([IntPtr]$win, [string]$name) {
   $hdc = $g.GetHdc()
   [QaWin]::PrintWindow($win, $hdc, 2) | Out-Null
   $g.ReleaseHdc($hdc); $g.Dispose()
-  $bmp.Save((Join-Path $Out "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+  $bmp.Save((Join-Path $dir "$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
+  # Where it was on the screen, for qa\media.ps1 (it places each shot on a backdrop).
+  Set-Content (Join-Path $dir "$name.rect") "$($r.L),$($r.T),$($r.R),$($r.B)"
 }
 
 $standins = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
@@ -200,12 +202,12 @@ $apps = (Log-Lines | Where-Object { $_ -match 'start menu: (\d+) apps' } | Selec
 Check 'S3 the Start menu is read' ([int]$apps -gt 0) "$apps apps"
 
 # ---------------------------------------------------------------- dock
-$notes = Standin 'Notes' @('--tray')
-$mail = Standin 'Mail' @('--aumid', 'Glassbar.QA.Mail')
+$notes = Standin 'Notes' @('--tray', '--icon', "$env:windir\System32\notepad.exe")
+$mail = Standin 'Mail' @('--aumid', 'Glassbar.QA.Mail', '--icon', '"C:\Program Files\Windows Mail\wab.exe"')
 Start-Sleep -Milliseconds 500
 $s = State
 Check 'D1 open windows get buttons' ((Item $s 'Notes') -and (Item $s 'Mail')) (($s.items | ForEach-Object { $_.name }) -join ', ')
-$notes2 = Standin 'Notes 2'
+$notes2 = Standin 'Notes 2' @('--icon', "$env:windir\System32\notepad.exe")
 $s = State
 Check 'D2 windows of one program share a button; an app ID keeps its own' ((Item $s 'Notes').windows -eq 2 -and (Item $s 'Mail').windows -eq 1 -and -not (Item $s 'Notes 2')) "Notes $((Item $s 'Notes').windows), Mail $((Item $s 'Mail').windows)"
 Check 'D3 buttons have icons' (@($s.items | Where-Object { -not $_.icon }).Count -eq 0)
@@ -244,6 +246,23 @@ Check 'D11 the Sofa button opens Sofa' ($s.sofa.shown -and (Logged 'action launc
 # The pointer's weight on the glass: the dock's top edge swells up under the pointer; moving
 # on, the swell lags behind (a spring) and settles under it; pressing pushes it in; it goes
 # when the pointer leaves.
+if ($env:GLASSBAR_MEDIA) {
+  # qa\media.ps1: frames of the swell following the pointer along the dock, and a press.
+  $demo = Join-Path $Out 'demo'
+  Remove-Item $demo -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory $demo | Out-Null
+  $count = @((State).items).Count
+  $f = 0
+  $steps = @(0) + (1..([math]::Min($count, 6) - 1)) + @(([math]::Min($count, 6) - 2)..0)
+  foreach ($n in $steps) {
+    Main-Post $M.Hover $n 0 0
+    for ($k = 0; $k -lt 6; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
+  }
+  Main-Post $M.Point 1 0 0
+  for ($k = 0; $k -lt 10; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
+  Main-Post $M.Point 0 0 0
+  for ($k = 0; $k -lt 12; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
+}
 Main-Post $M.Hover 0 0 900
 $s0 = State
 Check 'D12 the glass swells under the pointer' ($s0.weight.on -eq 1 -and $s0.weight.swell -gt 4 -and $s0.weight.room -gt $s0.weight.swell) ($s0.weight | ConvertTo-Json -Compress)
@@ -259,7 +278,8 @@ Check 'D15 pressing pushes the glass in' ($s.weight.swell -lt 0) ($s.weight | Co
 Main-Post $M.Point 0 0 100
 Main-Post $M.Hover 9999 0 900
 $s = State
-Check 'D16 it goes when the pointer leaves' ($s.weight.on -eq 0 -and $s.weight.swell -eq 0) ($s.weight | ConvertTo-Json -Compress)# Previews: hover, then close one window from its preview.
+Check 'D16 it goes when the pointer leaves' ($s.weight.on -eq 0 -and $s.weight.swell -eq 0) ($s.weight | ConvertTo-Json -Compress)
+# Previews: hover, then close one window from its preview.
 Main-Post $M.Hover $ni 0 600
 $s = State
 Check 'P-1 hovering shows each window''s preview' ($s.popup.previews.Count -eq 2) (($s.popup.previews) -join ', ')
@@ -342,6 +362,14 @@ Check 'C16 an app''s mute button' ((Logged 'action app-mute Music on') -and $s.p
 Mark; Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
 $s = State
 Check 'C17 back returns to the control center' ($null -ne $s.popup.control)
+Main-Post $M.Popup $Tile.Power $PopupAs.Tile 300
+$s = State
+Check 'C19 power opens a page of five' ($s.popup.power.back -eq $true -and $s.popup.power.rows -eq 5) "$($s.popup.power | ConvertTo-Json -Compress)"
+Shot $script:popup 'power'
+Mark; Main-Post $M.Popup 2 $PopupAs.Power 300
+$s = State
+Check 'C20 a power row does it and everything goes away' ((Logged 'action power Sleep') -and $null -eq $s.popup)
+Main-Post $M.Click $Spot.Net $Press.Left 400
 Mark; Main-Post $M.Click $Spot.Net $Press.Left 400
 $s = State
 Check 'C9 a second click closes the control center' ($null -eq $s.popup)
@@ -353,27 +381,28 @@ Check 'C18 Start with the control center open closes it, without opening the sea
 $Pad = @{ Msg = 0x8000 + 32; Guide = 1; A = 2; B = 4; Left = 8; Right = 16; Up = 32; Down = 64; Menu = 128 }
 Main-Post $Pad.Msg $Pad.Guide 0 300
 $s = State
-Check 'K1 the PS button puts a focus ring on the dock' ($null -ne $s.pad) "$($s.pad)"
+Check 'G1 the PS button puts a focus ring on the dock' ($null -ne $s.pad) "$($s.pad)"
 Shot $script:bar 'dock-controller'
 $first = $s.pad
 Main-Post $Pad.Msg $Pad.Right 0 200
 $s = State
-Check 'K2 the d-pad moves the ring' ($null -ne $s.pad -and $s.pad -ne $first) "$first -> $($s.pad)"
+Check 'G2 the d-pad moves the ring' ($null -ne $s.pad -and $s.pad -ne $first) "$first -> $($s.pad)"
 for ($k = 0; $k -lt 8 -and $s.pad -ge 1000; $k++) { Main-Post $Pad.Msg $Pad.Right 0 150; $s = State }
 Mark; Main-Post $Pad.Msg $Pad.A 0 400
 $s = State
-Check 'K3 cross presses the app the ring is on and the ring goes' ((Logged 'click Item\(\d+\) Left') -and $null -eq $s.pad)
+Check 'G3 cross presses the app the ring is on and the ring goes' ((Logged 'click Item\(\d+\) Left') -and $null -eq $s.pad)
 Main-Post $Pad.Msg $Pad.Guide 0 300
 Main-Post $Pad.Msg $Pad.B 0 300
 $s = State
-Check 'K4 circle puts the dock away' ($null -eq $s.pad)
+Check 'G4 circle puts the dock away' ($null -eq $s.pad)
 Main-Post $Pad.Msg $Pad.Menu 0 400
 Main-Post $Pad.Msg $Pad.Down 0 200
 $s = State
 $sel = $s.launcher.sel
 Main-Post $Pad.Msg $Pad.B 0 300
 $s2 = State
-Check 'K5 options opens the launcher, the d-pad moves in it, circle closes it' ($sel -eq 1 -and -not $s2.launcher.open) "sel $sel"Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
+Check 'G5 options opens the launcher, the d-pad moves in it, circle closes it' ($sel -eq 1 -and -not $s2.launcher.open) "sel $sel"
+Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
 $s = State
 Check 'B2 the clock opens the calendar' ($s.popup.calendar -and $s.popup.calendar.title -eq 'December 2026') "$($s.popup.calendar.title)"
 Shot $script:popup 'calendar'

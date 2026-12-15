@@ -937,6 +937,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             SCANNING.set(false);
             SCANNED_AT.set(now());
             app.entries = apps::load_entries(&app.cache);
+            if app.qa {
+                app.entries = apps::only_built_in(std::mem::take(&mut app.entries));
+            }
             log(&format!("start menu: {} apps", app.entries.len()));
             app.rebuild();
             app.dirty_bars();
@@ -1052,6 +1055,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 }
                 5 => ui::PopupSpot::Month(w.0 as i32 - 1),
                 6 => ui::PopupSpot::Output(w.0),
+                8 => ui::PopupSpot::Power(w.0),
                 7 => ui::PopupSpot::AppMute(w.0),
                 _ => ui::PopupSpot::Window(w.0),
             };
@@ -1270,7 +1274,7 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
                 }
                 Some(LSpot::Power) => {
                     let r = app.launcher.hits.iter().find(|(s, _)| *s == LSpot::Power).map(|(_, r)| *r).unwrap_or_default();
-                    let (px, py) = (app.launcher.x + (r.x + r.w / 2.0) as i32, app.launcher.y + r.y as i32);
+                    let (px, py) = (app.launcher.x + r.right() as i32, app.launcher.y + r.y as i32);
                     app.power_menu(px, py);
                 }
                 None => {}
@@ -1472,6 +1476,18 @@ fn standin(args: &[String]) {
         let Ok(hwnd) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("GlassbarStandin"), &title, WS_OVERLAPPEDWINDOW, 40 + at, 40 + at, 420, 260, None, None, Some(inst.into()), None) else { return };
         if let Some(id) = arg("--aumid") {
             set_window_app_id(hwnd, &id);
+        }
+        // `--icon <file>`: the window's icon, taken from a real program (the README pictures).
+        if let Some(file) = arg("--icon") {
+            let mut path = [0u16; 260];
+            for (d, s) in path.iter_mut().zip(file.encode_utf16().take(259)) {
+                *d = s;
+            }
+            let mut icons = [HICON::default(); 1];
+            if PrivateExtractIconsW(&path, 0, 256, 256, Some(&mut icons), None, 0) == 1 && !icons[0].is_invalid() {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icons[0].0 as isize)));
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icons[0].0 as isize)));
+            }
         }
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if args.iter().any(|a| a == "--tray") {
@@ -1692,7 +1708,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     }
     let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
     let store = store::Store::open(&data);
-    let entries = apps::load_entries(&cache);
+    let entries = if qa { apps::only_built_in(apps::load_entries(&cache)) } else { apps::load_entries(&cache) };
     apps::drop_old_icons(&cache);
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
     let cache_for_media = cache.clone();
