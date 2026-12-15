@@ -23,6 +23,18 @@ A release passes all of these:
 
 ## Results
 
+### 0.2.0, 2026-12-16
+
+- Clippy: 0 warnings. `cargo test`: 31 passed (2 ignored: `glass_sample`, a manual render, and
+  `reads_this_pc`, which lists this PC's sound devices and apps).
+- `qa\qa.ps1`: 78 of 78 passed, none skipped. Private memory 53.6 MB, idle CPU 0.00 %,
+  16 threads, X1 unchanged.
+- Bottom-edge reveal (installed build, scripted pointer): 30 of 30 each with a window in front,
+  with a panel open through a display change, and after resume. Idle CPU 0 ms over 3 s.
+- A native menu open: 16 ms CPU over 2 s; Win closes it and puts the dock away.
+- Not covered: a real controller (none connected; QA's G1–G5 drive the same path with posted
+  buttons), and a long session with a real mouse looking for the freeze.
+
 ### 0.1.0, 2026-12-15
 
 - Clippy: 0 warnings. `cargo test`: 27 passed (1 ignored: `glass_sample`, a manual render).

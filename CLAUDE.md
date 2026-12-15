@@ -107,8 +107,24 @@ labels. Sizes are in `ui::size` (device-independent pixels, scaled per screen).
 
 ## Releasing
 
-1. Bump `version` in `app/Cargo.toml`.
-2. Clippy (no warnings), `cargo test`, `qa\qa.ps1` (all pass); record results in QA.md.
-3. `cargo build --release`, copy `glassbar.exe` to `dist\Glassbar-Setup-<version>.exe`, run it
-   to install, then `qa\desktop.ps1` (all pass).
-4. `gh release create v<version> "dist\Glassbar-Setup-<version>.exe"`.
+Releases go through a pull request on GitHub (github.com/AGregDev/glassbar): never merge into
+`main` locally, and never delete or mark older releases as outdated.
+
+1. On a branch `release/v<version>`, bump `version` in `app/Cargo.toml` (and `Cargo.lock` with
+   a build).
+2. `cargo clippy --all-targets` (no warnings), `cargo test`, and `qa\qa.ps1` (all pass). Record
+   the results in QA.md under a new heading for the version.
+3. If the look changed, run `qa\media.ps1` so the README pictures match the release.
+4. Commit, push the branch, `gh pr create`, and merge the PR on GitHub (`gh pr merge`). Then
+   `git switch main` and `git pull`.
+5. From `main`: `cargo build --release`, copy `glassbar.exe` to
+   `dist\Glassbar-Setup-<version>.exe`.
+6. The Sofa bundle: `gh release download --repo AGregDev/sofa --pattern "Sofa-Setup-*.exe"`
+   (the latest Sofa release) into `dist\bundle\`, add `dist\Glassbar-Setup-<version>.exe` and a
+   `README.txt` (what each file is, install Glassbar first, both install per user), and zip the
+   folder to `dist\Glassbar-<version>-with-Sofa-<sofa version>.zip`.
+7. `gh release create v<version> "dist\Glassbar-Setup-<version>.exe" "dist\Glassbar-<version>-with-Sofa-<sofa version>.zip"`
+   with notes on what changed.
+8. Check the release from what was published: `gh release download v<version>` into an empty
+   folder, run the setup from there, and confirm the installed Glassbar reports the new version
+   and comes up (then `qa\desktop.ps1` at the desk). Open the zip and confirm both setups are in it.
