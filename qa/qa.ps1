@@ -93,10 +93,10 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
-$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8 }
+$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; Mic = 17; Awake = 18; Project = 19; Cast = 20; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
-$Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29 }
+$Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29; DockSettings = 30 }
 
 function Post([IntPtr]$h, [int]$msg, [int64]$w = 0, [int64]$l = 0) {
   [QaWin]::PostMessage($h, [uint32]$msg, [IntPtr]$w, [IntPtr]$l) | Out-Null
@@ -296,6 +296,8 @@ Main-Post $M.Click $ni $Press.Right
 $s = State
 $texts = @($s.menu | ForEach-Object { $_.text })
 Check 'M1 a button''s menu: new window, pin, close' (($texts -contains 'Notes') -and ($texts -contains 'Pin to dock') -and ($texts -contains 'Close window')) ($texts -join ' / ')
+Check 'M5 menus are Glassbar''s own glass, not Windows'' menus' (@($s.popup.menu).Count -ge 3) "$($s.popup | ConvertTo-Json -Compress)"
+Shot $script:popup 'menu'
 Main-Post $M.Cmd $Cmd.Pin
 $s = State
 $pins = @((Get-Content $json -Raw | ConvertFrom-Json).pins)
@@ -323,6 +325,8 @@ if ($ti -ge 0) {
   Main-Post $M.Click $Spot.Chevron $Press.Left 500
   $s = State
   Check 'T2 hidden tray icons are behind the arrow' ($s.popup.overflow -ge 1)
+  Shot $script:popup 'overflow'
+  Main-Post $M.Click $Spot.Chevron $Press.Left 300
 }
 
 # ---------------------------------------------------------------- status and system buttons
@@ -362,6 +366,55 @@ Check 'C16 an app''s mute button' ((Logged 'action app-mute Music on') -and $s.p
 Mark; Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
 $s = State
 Check 'C17 back returns to the control center' ($null -ne $s.popup.control)
+# The network page: wired adapters and Wi-Fi networks, switched here.
+Main-Post $M.Popup $Tile.WifiSettings $PopupAs.Tile 500
+$s = State
+$net = $s.popup.network
+Check 'N1 the arrow by the network opens the network page: wired and Wi-Fi' ($net -and @($net.wired).Count -eq 1 -and @($net.wlans).Count -eq 4 -and $net.wlans[0].connected) "$($net | ConvertTo-Json -Compress -Depth 4)"
+Shot $script:popup 'network'
+Mark; Main-Post $M.Popup 0 $PopupAs.Wired 300
+$s = State
+Check 'N2 the wired switch turns the adapter off' ((Logged 'action wired Ethernet off') -and $s.popup.network.wired[0].enabled -eq $false)
+Main-Post $M.Popup 0 $PopupAs.Wired 300
+Mark; Main-Post $M.Popup 1 $PopupAs.Wlan 400
+$s = State
+Check 'N3 a saved Wi-Fi network is joined from the page' ((Logged 'action wifi-join Studio') -and $s.popup.network.wlans[1].connected)
+Mark; Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300
+Check 'N4 the page''s Wi-Fi switch turns the radio' (Logged 'action radio Wifi off')
+Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300
+Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
+# The small tiles.
+Mark; Main-Post $M.Popup $Tile.Mic $PopupAs.Tile 300
+$s = State
+Check 'Q1 the microphone tile mutes the microphone' ((Logged 'action mic muted') -and $s.mic -eq $true)
+Main-Post $M.Popup $Tile.Mic $PopupAs.Tile 300
+Mark; Main-Post $M.Popup $Tile.Awake $PopupAs.Tile 300
+$s = State
+Check 'Q2 stay awake' ((Logged 'action awake on') -and $s.awake -eq $true)
+Main-Post $M.Popup $Tile.Awake $PopupAs.Tile 300
+# The dock page, behind the footer's small button.
+Main-Post $M.Popup $Tile.Dock $PopupAs.Tile 400
+$s = State
+Check 'O1 the footer''s dock button opens the dock page' ($s.popup.dock.switches -eq 3 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
+Shot $script:popup 'dock-settings'
+Main-Post $M.Popup 0 $PopupAs.Setting 400
+$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+$s = State
+Check 'O2 Always show the dock is a switch on the page, saved' ($set.autoHide -eq $false -and $null -ne $s.popup.dock)
+Main-Post $M.Popup 0 $PopupAs.Setting 400
+Main-Post $M.Popup 2 $PopupAs.Engine 300
+$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+Check 'O3 the web search engine is picked on the page' ($set.autoHide -eq $true -and $set.webSearch -match 'duckduckgo') "$($set | ConvertTo-Json -Compress)"
+Main-Post $M.Popup 0 $PopupAs.Engine 300
+# Always show rebuilds the docks (WM_SCREENS): the dock's window is a new one now.
+$script:bar = [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value)
+Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
+Mark; Main-Post $M.Popup $Tile.Cast $PopupAs.Tile 300
+Check 'Q3 Cast opens Windows'' cast panel (Win+K)' (Logged 'action keys \[91, 75\]')
+Main-Post $M.Click $Spot.Net $Press.Left 600
+Mark; Main-Post $M.Popup $Tile.Project $PopupAs.Tile 300
+Check 'Q4 Project opens Windows'' display switcher (Win+P)' (Logged 'action keys \[91, 80\]')
+Main-Post $M.Click $Spot.Net $Press.Left 600
 Main-Post $M.Popup $Tile.Power $PopupAs.Tile 300
 $s = State
 Check 'C19 power opens a page of five' ($s.popup.power.back -eq $true -and $s.popup.power.rows -eq 5) "$($s.popup.power | ConvertTo-Json -Compress)"
@@ -471,6 +524,14 @@ Main-Post $M.Click $Spot.Clock $Press.Right
 $s = State
 $texts = @($s.menu | ForEach-Object { $_.text })
 Check 'C1 the dock''s menu: Task Manager, settings, Quit' (($texts -contains 'Task Manager') -and ($texts -contains 'Taskbar settings') -and ($texts -contains 'Quit Glassbar')) ($texts -join ' / ')
+Check 'C21 the dock''s menu: Always show the dock and Dock settings' (($texts -contains 'Always show the dock') -and ($texts -contains 'Dock settings')) ($texts -join ' / ')
+Shot $script:popup 'menu-dock'
+Main-Post $M.Cmd $Cmd.DockSettings 400
+$s = State
+Check 'C22 Dock settings opens the dock page' ($null -ne $s.popup.dock)
+Main-Post $M.Click $Spot.Clock $Press.Left 300
+Main-Post $M.Click $Spot.Clock $Press.Left 300
+Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.AutoHide
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.Google

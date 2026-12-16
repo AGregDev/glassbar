@@ -9,6 +9,8 @@ A release passes all of these:
    buttons (B), the Sofa button (D11), the pointer's weight on the glass (D12–D16), the control center, calendar
    and now playing (C4–C12), the sound page with outputs and each app's volume (C13–C17), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
+   the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
+   small tiles (Q1–Q4), the dock page (O1–O3), glass menus (M5, C21–C22),
    the launcher (L), settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
@@ -22,6 +24,23 @@ A release passes all of these:
    again at the end.
 
 ## Results
+
+### 0.3.0, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 32 passed (2 ignored: `glass_sample`, `reads_this_pc`).
+- `qa\qa.ps1`: 92 of 92 passed, none skipped. Private memory 57.1 MB, idle CPU 0.00 %,
+  16 threads, X1 unchanged. New: N1–N4 (network page), Q1–Q4 (microphone, stay awake, cast,
+  project), O1–O3 (dock page), M5, C21–C22 (glass menus, Always show the dock, Dock settings).
+- A UI/UX review by a separate agent on the QA screenshots: nine findings (a duplicated icon,
+  the wired row taking a click anywhere, mic tile wording and state, overflow settings button,
+  spacing) fixed, then re-checked.
+- The dock kept away by Windows' invisible input experience window (`TextInputHost`, screen
+  sized, in front, with Windows reporting busy): fixed and checked on the real desktop: the
+  dock comes out at the bottom edge with it in front and with the desktop in front.
+- Hidden tray icons: on this PC no icon has `IsPromoted`; Glassbar now keeps them behind the
+  arrow as Windows 11 does.
+- Not covered: switching a real wired adapter (it asks for consent) and joining a real Wi-Fi
+  network; QA drives the same paths with made-up adapters and networks.
 
 ### 0.2.0, 2026-12-16
 

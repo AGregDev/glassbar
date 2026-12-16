@@ -108,7 +108,7 @@ fn aumid_of(h: HWND) -> Option<String> {
     }
 }
 
-fn cloaked(h: HWND) -> bool {
+pub fn cloaked(h: HWND) -> bool {
     let mut c = 0u32;
     // SAFETY: reads a DWORD attribute into a local.
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut c as *mut u32).cast(), 4) }.is_ok() && c != 0

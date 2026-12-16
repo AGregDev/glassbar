@@ -161,11 +161,18 @@ pub struct Item {
     pub icon_key: String,
 }
 
-/// A menu is open and waiting for a pick (its own message loop is running).
-pub static IN_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupSpot {
+    /// A menu's row (`menu_rows`).
+    Menu(usize),
+    /// The network page: a wired adapter's switch.
+    Wired(usize),
+    /// The network page: a Wi-Fi network.
+    Wlan(usize),
+    /// The dock page: a switch (`setting::…`).
+    Setting(u8),
+    /// The dock page: a web search engine (`WEB`, then off).
+    Engine(usize),
     Window(usize),
     Close(usize),
     Tray(usize),
@@ -204,6 +211,29 @@ pub mod tile {
     pub const BACK: u8 = 14;
     /// The sound page's link to Settings' sound page.
     pub const MORE_SOUND: u8 = 15;
+    /// The footer's dock button: the dock page.
+    pub const DOCK: u8 = 16;
+    /// The microphone's mute.
+    pub const MIC: u8 = 17;
+    /// Keep the PC and the screen awake.
+    pub const AWAKE: u8 = 18;
+    /// Win+P: Windows' display switcher.
+    pub const PROJECT: u8 = 19;
+    /// Win+K: Windows' cast panel.
+    pub const CAST: u8 = 20;
+    /// The network page's link to Settings' network page.
+    pub const MORE_NETWORK: u8 = 21;
+    /// The dock page's link to Settings' taskbar page.
+    pub const MORE_TASKBAR: u8 = 22;
+    /// The network page's Wi-Fi switch.
+    pub const WIFI_SWITCH: u8 = 23;
+}
+
+/// The dock page's switches.
+pub mod setting {
+    pub const ALWAYS_SHOW: u8 = 0;
+    pub const ALL_DISPLAYS: u8 = 1;
+    pub const AUTOSTART: u8 = 2;
 }
 
 pub mod slider {
@@ -227,12 +257,22 @@ pub enum PopupKind {
     /// Lock, sign out, sleep, restart, shut down: a page of the control center (`back`), or a
     /// panel of its own over the launcher's power button.
     Power { back: bool },
+    /// The control center's network page: wired adapters and Wi-Fi networks.
+    Network,
+    /// The control center's dock page: the dock's few settings.
+    Dock,
+    /// A menu (`App::menu`), drawn as glass like the panels.
+    Menu,
 }
 
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. })
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
+    }
+    /// A page of the control center (it keeps its bottom edge when it changes size).
+    pub fn page(&self) -> bool {
+        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
 }
 
@@ -320,6 +360,8 @@ pub mod cmd {
     pub const WEB_DDG: u32 = 27;
     pub const WEB_OFF: u32 = 28;
     pub const QUIT: u32 = 29;
+    /// The dock page of the control center.
+    pub const DOCK_SETTINGS: u32 = 30;
     pub const RECENT: u32 = 1000;
 }
 
@@ -329,17 +371,29 @@ pub const WEB: [(u32, &str, &str); 3] = [
     (cmd::WEB_DDG, "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
 ];
 
-/// A menu line: command, text, checked, a submenu's items.
+/// A menu line: command (0: a separator), text, a check mark, and what is drawn before the text:
+/// a line icon, or a picture (an app's icon).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuLine {
     pub cmd: u32,
     pub text: String,
     pub checked: bool,
-    pub sub: Vec<MenuLine>,
+    pub icon: Option<&'static str>,
+    pub image: Option<PathBuf>,
+    /// An on/off setting: drawn with a switch (on: `checked`).
+    pub toggle: bool,
 }
 
 fn line(cmd: u32, text: &str) -> MenuLine {
-    MenuLine { cmd, text: text.into(), checked: false, sub: Vec::new() }
+    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false }
+}
+
+fn with_icon(cmd: u32, text: &str, icon: &'static str) -> MenuLine {
+    MenuLine { icon: Some(icon), ..line(cmd, text) }
+}
+
+fn toggle(cmd: u32, text: &str, icon: &'static str, on: bool) -> MenuLine {
+    MenuLine { checked: on, toggle: true, ..with_icon(cmd, text, icon) }
 }
 
 fn sep() -> MenuLine {
@@ -393,6 +447,10 @@ pub struct App {
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
+    /// The microphone is muted (None: no microphone), read when the control center opens.
+    pub mic: Option<bool>,
+    /// Keeping the PC and its screen awake (until it is switched off or Glassbar quits).
+    pub awake: bool,
 }
 
 pub fn now() -> f64 {
@@ -583,7 +641,11 @@ impl App {
         // Full screen as Windows sees it too (a game, a presentation), as the taskbar does.
         // (Not for Sofa, which Windows may also count as full screen: see covers_screen.)
         let sofa = fg != 0 && crate::tasks::class_of(HWND(fg as *mut _)) == "SofaNative";
-        let busy = !self.qa && !sofa && crate::platform::full_screen_busy();
+        // Windows' own overlays (the input experience behind the emoji panel and the touch
+        // keyboard, Start, search) can be in front as a screen-sized window that shows nothing:
+        // Windows then reports full screen too, but no program is. The dock stays usable.
+        let overlay = fg != 0 && shell_overlay(HWND(fg as *mut _));
+        let busy = !self.qa && !sofa && !overlay && crate::platform::full_screen_busy();
         let full = fg != 0 && !self.qa && (covers_screen(HWND(fg as *mut _)) || busy);
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
         for i in 0..self.bars.len() {
@@ -951,80 +1013,123 @@ impl App {
         let mut m = Vec::new();
         self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
         if !self.recent_docs.is_empty() {
+            m.push(line(0, "Recent"));
             for (n, (name, _)) in self.recent_docs.iter().enumerate() {
-                m.push(line(cmd::RECENT + n as u32, name));
+                m.push(with_icon(cmd::RECENT + n as u32, name, "file"));
             }
             m.push(sep());
         }
         if self.launch_of(i).is_some() {
-            m.push(line(cmd::OPEN_NEW, &it.name));
-            m.push(line(cmd::ADMIN, "Run as administrator"));
+            let image = self.icon_of(&it.icon_key).cloned();
+            m.push(MenuLine { image, ..with_icon(cmd::OPEN_NEW, &it.name, "app") });
+            m.push(with_icon(cmd::ADMIN, "Run as administrator", "shield"));
         }
         if it.exe.is_some() {
-            m.push(line(cmd::LOCATION, "Open file location"));
+            m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
         }
-        m.push(line(cmd::PIN, if it.pin.is_some() { "Unpin from dock" } else { "Pin to dock" }));
+        m.push(if it.pin.is_some() { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
         match it.windows.len() {
             0 => {}
-            1 => m.push(line(cmd::CLOSE, "Close window")),
-            _ => m.push(line(cmd::CLOSE, "Close all windows")),
+            1 => m.extend([sep(), with_icon(cmd::CLOSE, "Close window", "close")]),
+            _ => m.extend([sep(), with_icon(cmd::CLOSE, "Close all windows", "close")]),
         }
         self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(i));
     }
 
     fn bar_menu(&mut self, bar: usize, spot: Spot) {
-        let web = self.web_search();
-        let mut search = Vec::new();
-        for (c, name, url) in WEB {
-            search.push(MenuLine { cmd: c, text: name.into(), checked: web == url, sub: Vec::new() });
-        }
-        search.push(MenuLine { cmd: cmd::WEB_OFF, text: "Off".into(), checked: web.is_empty(), sub: Vec::new() });
         let m = vec![
-            line(cmd::TASK_MANAGER, "Task Manager"),
-            line(cmd::TASKBAR_SETTINGS, "Taskbar settings"),
+            with_icon(cmd::TASK_MANAGER, "Task Manager", "activity"),
+            with_icon(cmd::TASKBAR_SETTINGS, "Taskbar settings", "monitor"),
             sep(),
-            MenuLine { cmd: cmd::AUTO_HIDE, text: "Hide the dock automatically".into(), checked: self.store.flag("autoHide"), sub: Vec::new() },
-            MenuLine { cmd: cmd::ALL_DISPLAYS, text: "Show the dock on all displays".into(), checked: self.store.flag("allDisplays"), sub: Vec::new() },
-            MenuLine { cmd: cmd::AUTOSTART, text: "Start Glassbar with Windows".into(), checked: self.store.flag("launchAtLogin"), sub: Vec::new() },
-            MenuLine { cmd: 0, text: "Search the web with".into(), checked: false, sub: search },
+            toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
+            with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
             sep(),
-            line(cmd::QUIT, "Quit Glassbar"),
+            with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
         ];
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
 
-    /// Shows a menu at a spot. A QA run keeps it (and logs it) for `run_command` instead: a
-    /// real menu would wait for a person.
+    /// Shows a menu just above a dock spot.
     fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
-        let (x, y) = self.spot_screen(bar, spot);
-        let owner = self.bars.get(bar).map_or(self.main, |b| b.hwnd);
-        self.open_menu(owner, x, y, m, on);
+        let (x, top) = self.spot_screen(bar, spot);
+        let top = self.bars.get(bar).map_or(top, |b| top.min(b.y + b.room));
+        let s = self.scale(bar);
+        self.popup.bar = bar;
+        self.open_menu(x, top, true, s, m, on);
     }
 
-    /// Shows a menu and runs what was picked. While it waits (`IN_MENU`) the Windows key ends it
-    /// and puts everything away (main's held messages).
-    pub fn open_menu(&mut self, owner: HWND, x: i32, y: i32, m: Vec<MenuLine>, on: MenuOn) {
+    /// Shows a menu: centred above (`above`) or hanging from the point (`x`, `y`) on the
+    /// screen, kept on that screen. It is glass like the panels, stays until a row is picked or
+    /// it is clicked off, and Start or a click on the dock puts it away.
+    pub fn open_menu(&mut self, x: i32, y: i32, above: bool, s: f32, m: Vec<MenuLine>, on: MenuOn) {
+        self.hide_popup();
         self.menu = m;
         self.menu_on = Some(on);
-        if self.qa {
-            return;
+        crate::log(&format!("menu {:?}", self.menu.iter().map(|l| l.text.as_str()).collect::<Vec<_>>()));
+        let kind = PopupKind::Menu;
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        let area = work_area_at(x, y);
+        let gap = (8.0 * s) as i32;
+        let (mut px, mut py) = if above { (x - w / 2, y - h - gap) } else { (x + 2, y + 2) };
+        if !above && py + h > area.bottom - gap {
+            py = y - h - 2;
         }
-        IN_MENU.store(true, std::sync::atomic::Ordering::Relaxed);
-        let picked = track_menu(owner, x, y, &self.menu);
-        IN_MENU.store(false, std::sync::atomic::Ordering::Relaxed);
-        if self.store.flag("autoHide") {
-            crate::autohide_soon(self.main);
+        px = px.clamp(area.left + gap, (area.right - gap - w).max(area.left));
+        py = py.clamp(area.top + gap, (area.bottom - gap - h).max(area.top));
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        self.popup.hover = None;
+        (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        if picked != 0 {
-            self.run_command(picked);
-        } else {
-            self.menu.clear();
-            self.menu_on = None;
+        self.popup.dirty = true;
+        crate::start_panel_timer(self.main);
+    }
+
+    /// The menu's rows that can be picked, in order (keyboard moves through these).
+    fn menu_picks(&self) -> Vec<usize> {
+        self.menu.iter().enumerate().filter(|(_, l)| l.cmd != 0).map(|(n, _)| n).collect()
+    }
+
+    /// Keys while a menu is open over the launcher: up and down move, Enter picks, Esc closes.
+    fn menu_key(&mut self, vk: u16) {
+        let picks = self.menu_picks();
+        let at = match self.popup.hover {
+            Some(PopupSpot::Menu(n)) => picks.iter().position(|p| *p == n),
+            _ => None,
+        };
+        match vk {
+            0x1B => self.hide_popup(),
+            0x0D => {
+                if let Some(n) = at.map(|a| picks[a]) {
+                    self.popup_click(PopupSpot::Menu(n), Press::Left);
+                }
+            }
+            0x26 | 0x28 | 0x09 if !picks.is_empty() => {
+                let next = match (at, vk) {
+                    (None, 0x26) => picks.len() - 1,
+                    (None, _) => 0,
+                    (Some(a), 0x26) => (a + picks.len() - 1) % picks.len(),
+                    (Some(a), _) => (a + 1) % picks.len(),
+                };
+                self.popup.hover = Some(PopupSpot::Menu(picks[next]));
+                self.popup.dirty = true;
+            }
+            _ => {}
         }
     }
 
     /// Runs a menu's command on what the menu was opened on.
     pub fn run_command(&mut self, c: u32) {
+        // The glass menu goes first (a command may open a panel in its place).
+        if self.popup.kind == Some(PopupKind::Menu) {
+            let on = self.menu_on.take();
+            self.hide_popup();
+            self.menu_on = on;
+        }
         let on = self.menu_on.take();
         self.menu.clear();
         crate::log(&format!("command {c} on {on:?}"));
@@ -1109,6 +1214,10 @@ impl App {
                     self.store.flush();
                 }
             }
+            (_, cmd::DOCK_SETTINGS) => {
+                let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
+                self.open_panel(bar, PopupKind::Dock, Spot::Net);
+            }
             (_, cmd::QUIT) => {
                 self.quit = true;
             }
@@ -1180,6 +1289,9 @@ impl App {
             crate::controls::refresh(self.main.0 as isize);
             self.controls = crate::controls::snapshot();
             self.status_tick();
+            self.mic = if self.qa { Some(self.mic.unwrap_or(false)) } else { status::mic_muted() };
+            // The output in use, named under the volume.
+            self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
         }
         crate::log(&format!("panel {kind:?}"));
         self.popup.bar = bar;
@@ -1232,7 +1344,7 @@ impl App {
     /// The control center grows or shrinks (brightness found, a track started), keeping its
     /// bottom edge where it is.
     fn fit_panel(&mut self) {
-        let Some(kind) = self.popup.kind.clone().filter(|k| matches!(k, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })) else { return };
+        let Some(kind) = self.popup.kind.clone().filter(PopupKind::page) else { return };
         let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         if (w, h) == (self.popup.w, self.popup.h) {
@@ -1292,9 +1404,43 @@ impl App {
                     crate::controls::set_radio(crate::controls::Radio::Bluetooth, !on, main);
                 }
             }
-            tile::WIFI_SETTINGS => {
+            tile::WIFI_SETTINGS => self.go_page(PopupKind::Network),
+            tile::DOCK => self.go_page(PopupKind::Dock),
+            tile::WIFI_SWITCH => {
+                if let Some(on) = self.controls.wifi {
+                    crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
+                }
+            }
+            tile::MORE_NETWORK => {
                 self.hide_popup();
-                status::open(if self.status.net == status::Net::Wired { "ms-settings:network-ethernet" } else { "ms-settings:network-wifi" });
+                status::open("ms-settings:network");
+            }
+            tile::MORE_TASKBAR => {
+                self.hide_popup();
+                status::open("ms-settings:taskbar");
+            }
+            tile::MIC => {
+                if let Some(m) = self.mic {
+                    crate::log(&format!("action mic {}", if m { "on" } else { "muted" }));
+                    self.mic = if self.qa { Some(!m) } else { status::set_mic_muted(!m) };
+                }
+            }
+            tile::AWAKE => {
+                self.awake = !self.awake;
+                crate::log(&format!("action awake {}", if self.awake { "on" } else { "off" }));
+                if !self.qa {
+                    crate::platform::stay_awake(self.awake);
+                }
+            }
+            tile::PROJECT => {
+                self.hide_popup();
+                // Win+P: Windows' own display switcher.
+                self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x50)]);
+            }
+            tile::CAST => {
+                self.hide_popup();
+                // Win+K: Windows' own cast panel.
+                self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x4B)]);
             }
             tile::BLUETOOTH_SETTINGS => {
                 self.hide_popup();
@@ -1341,6 +1487,59 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Turns the control center to one of its pages (the network page reads the networks
+    /// again first). The panel keeps its bottom edge where it is.
+    fn go_page(&mut self, kind: PopupKind) {
+        if kind == PopupKind::Network {
+            crate::controls::refresh_network(self.main.0 as isize);
+            self.controls = crate::controls::snapshot();
+        }
+        crate::log(&format!("panel {kind:?}"));
+        self.popup.kind = Some(kind);
+        self.popup.hover = None;
+        self.fit_panel();
+        self.popup.dirty = true;
+    }
+
+    /// The dock page's switches.
+    fn dock_setting(&mut self, n: u8) {
+        let c = match n {
+            setting::ALWAYS_SHOW => cmd::AUTO_HIDE,
+            setting::ALL_DISPLAYS => cmd::ALL_DISPLAYS,
+            _ => cmd::AUTOSTART,
+        };
+        crate::log(&format!("action dock-setting {n}"));
+        // The same as the dock's menu, without closing the page.
+        let kind = self.popup.kind.clone();
+        self.menu_on = Some(MenuOn::Bar);
+        self.run_command(c);
+        self.popup.kind = kind;
+        self.popup.dirty = true;
+    }
+
+    /// The network page: a wired adapter's switch (Windows asks for consent).
+    fn network_wired(&mut self, n: usize) {
+        let Some(w) = self.controls.wired.get(n).cloned() else { return };
+        crate::controls::set_wired(&w.name, !w.enabled, self.main.0 as isize);
+        self.controls = crate::controls::snapshot();
+    }
+
+    /// The network page: a Wi-Fi network picked. A saved one is joined here; a new one needs
+    /// its password typed in Settings.
+    fn network_wlan(&mut self, n: usize) {
+        let Some(net) = self.controls.wlans.get(n).cloned() else { return };
+        if net.connected {
+            return;
+        }
+        if net.saved || !net.secure {
+            crate::controls::join_wlan(&net, self.main.0 as isize);
+            self.controls = crate::controls::snapshot();
+        } else {
+            self.hide_popup();
+            status::open("ms-settings:network-wifi");
         }
     }
 
@@ -1415,6 +1614,9 @@ impl App {
             self.hide_popup();
             return;
         }
+        tray::refresh_promoted();
+        self.tray = tray::icons();
+        self.dirty_bars();
         self.popup.bar = bar;
         self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
     }
@@ -1470,6 +1672,10 @@ impl App {
                 tray::hover(icon, false, x, y);
             }
         }
+        if self.popup.kind == Some(PopupKind::Menu) {
+            self.menu.clear();
+            self.menu_on = None;
+        }
         self.popup.kind = None;
         self.popup.hover = None;
         crate::view::drop_thumbnails(&mut self.popup);
@@ -1486,6 +1692,21 @@ impl App {
     pub fn popup_click(&mut self, spot: PopupSpot, press: Press) {
         crate::log(&format!("popup click {spot:?} {press:?}"));
         match (self.popup.kind.clone(), spot) {
+            (Some(PopupKind::Menu), PopupSpot::Menu(n)) => {
+                if let Some(c) = self.menu.get(n).map(|l| l.cmd).filter(|c| *c != 0) {
+                    self.run_command(c);
+                }
+                return;
+            }
+            (Some(PopupKind::Network), PopupSpot::Wired(n)) => self.network_wired(n),
+            (Some(PopupKind::Network), PopupSpot::Wlan(n)) => self.network_wlan(n),
+            (Some(PopupKind::Dock), PopupSpot::Setting(n)) => self.dock_setting(n),
+            (Some(PopupKind::Dock), PopupSpot::Engine(n)) => {
+                let url = WEB.get(n).map_or("", |(_, _, u)| *u);
+                crate::log(&format!("action web-search {}", WEB.get(n).map_or("off", |(_, name, _)| *name)));
+                self.store.set("webSearch", Value::from(url));
+                self.store.flush();
+            }
             (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(n)) => {
                 if let Some((w, _)) = windows.get(n) {
                     crate::log(&format!("action activate-window {n}"));
@@ -1774,6 +1995,9 @@ impl App {
         }
         self.launcher.open = false;
         crate::log("launcher closed");
+        if matches!(self.menu_on, Some(MenuOn::LauncherRow(_))) {
+            self.hide_popup();
+        }
         // SAFETY: reads which window is in front, then hides our own window.
         unsafe {
             if GetForegroundWindow() == self.launcher.hwnd && self.launcher.before != 0 && !self.qa {
@@ -1842,6 +2066,11 @@ impl App {
 
     /// A key in the launcher. True when it was the launcher's.
     pub fn launcher_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        // A row's menu is open: the keys move through it.
+        if self.popup.kind == Some(PopupKind::Menu) && matches!(vk, 0x1B | 0x0D | 0x26 | 0x28 | 0x09) {
+            self.menu_key(vk);
+            return true;
+        }
         let n = self.launcher.rows.len();
         match vk {
             0x1B => self.close_launcher(),
@@ -1924,16 +2153,16 @@ impl App {
 
     pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {
         let Some(f) = self.launcher.rows.get(r).cloned() else { return };
-        let mut m = vec![line(cmd::ADMIN, "Run as administrator")];
+        let mut m = vec![with_icon(cmd::ADMIN, "Run as administrator", "shield")];
         if let Some(e) = f.entry {
             let pinned = self.pins.iter().any(|p| p.app_id.as_deref() == Some(self.entries[e].app_id.as_str()));
-            m.insert(0, line(cmd::PIN, if pinned { "Unpin from dock" } else { "Pin to dock" }));
+            m.insert(0, if pinned { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
             if self.entries[e].exe.is_some() {
-                m.push(line(cmd::LOCATION, "Open file location"));
+                m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
             }
         }
-        let owner = self.launcher.hwnd;
-        self.open_menu(owner, x, y, m, MenuOn::LauncherRow(r));
+        let s = self.launcher.scale;
+        self.open_menu(x, y, false, s, m, MenuOn::LauncherRow(r));
     }
 
     /// The launcher's power button: the power panel just above it, its right edge on the
@@ -1984,6 +2213,16 @@ impl App {
             } }),
             Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
             Some(PopupKind::Power { back }) => json!({ "power": { "back": back, "rows": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Power(_))).count() } }),
+            Some(PopupKind::Menu) => json!({ "menu": self.menu.iter().map(|m| m.text.clone()).collect::<Vec<_>>() }),
+            Some(PopupKind::Dock) => json!({ "dock": {
+                "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
+                "engines": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Engine(_))).count(),
+            } }),
+            Some(PopupKind::Network) => json!({ "network": {
+                "wifi": self.controls.wifi,
+                "wired": self.controls.wired.iter().map(|w| json!({ "name": w.name, "enabled": w.enabled, "connected": w.connected })).collect::<Vec<_>>(),
+                "wlans": self.controls.wlans.iter().map(|w| json!({ "ssid": w.ssid, "connected": w.connected, "saved": w.saved, "secure": w.secure })).collect::<Vec<_>>(),
+            } }),
             Some(PopupKind::Sound) => json!({ "sound": {
                 "outputs": self.mixer.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
                 "default": self.mixer.outputs.iter().find(|o| self.mixer.default.as_deref() == Some(&o.id)).map(|o| o.name.clone()),
@@ -1993,6 +2232,8 @@ impl App {
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
+            "mic": self.mic,
+            "awake": self.awake,
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
@@ -2014,7 +2255,29 @@ fn app_row(entries: &[Entry], i: usize) -> Found {
 }
 
 /// Whether a window covers its whole screen (a full-screen game or video).
+/// A window that sits over the screen without being a program's: hidden or cloaked (DWM keeps
+/// it, but nothing of it shows), or an overlay of Windows' own shell (the input experience
+/// behind the emoji panel and touch keyboard, Start, search: system apps' CoreWindows). A
+/// Store game's CoreWindow is not one: it comes from elsewhere.
+fn shell_overlay(h: HWND) -> bool {
+    // SAFETY: reads a window's state.
+    let visible = unsafe { IsWindowVisible(h) }.as_bool();
+    if !visible || crate::tasks::cloaked(h) {
+        return true;
+    }
+    if crate::tasks::class_of(h) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    crate::tasks::exe_of(pid).contains("\\windows\\systemapps\\")
+}
+
 fn covers_screen(h: HWND) -> bool {
+    if shell_overlay(h) {
+        return false;
+    }
     let class = crate::tasks::class_of(h);
     // Sofa fills the screen but is a home screen, not a game: the dock comes out over it.
     if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") || class.starts_with("Glassbar") {
@@ -2088,36 +2351,14 @@ fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
     out
 }
 
-/// Shows a native menu and waits for a pick (0 for none).
-fn track_menu(owner: HWND, x: i32, y: i32, lines: &[MenuLine]) -> u32 {
-    fn build(lines: &[MenuLine]) -> Option<HMENU> {
-        // SAFETY: a menu built here and destroyed by the caller (submenus with it).
-        unsafe {
-            let m = CreatePopupMenu().ok()?;
-            for l in lines {
-                let text = windows::core::HSTRING::from(l.text.replace('&', "&&"));
-                if l.cmd == 0 && l.sub.is_empty() {
-                    let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-                } else if !l.sub.is_empty() {
-                    if let Some(sub) = build(&l.sub) {
-                        let _ = AppendMenuW(m, MF_POPUP, sub.0 as usize, &text);
-                    }
-                } else {
-                    let flags = MF_STRING | if l.checked { MF_CHECKED } else { MF_UNCHECKED };
-                    let _ = AppendMenuW(m, flags, l.cmd as usize, &text);
-                }
-            }
-            Some(m)
-        }
-    }
-    let Some(m) = build(lines) else { return 0 };
-    // SAFETY: the owner is ours; brought forward first so the menu closes when clicked off
-    // (and WM_NULL after, as Windows' menus need).
+/// The work area (the screen less app bars) of the screen a point is on.
+fn work_area_at(x: i32, y: i32) -> RECT {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: fills a local struct of the size it is given.
     unsafe {
-        let _ = SetForegroundWindow(owner);
-        let r = TrackPopupMenuEx(m, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_CENTERALIGN).0, x, y, owner, None);
-        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(m);
-        r.0 as u32
+        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(m, &mut info);
     }
+    info.rcWork
 }

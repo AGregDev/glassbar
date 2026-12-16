@@ -3,7 +3,7 @@
 //! away in the calendar (`open_notifications`).
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+use windows::Win32::Media::Audio::{EDataFlow, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eConsole, eRender};
 use windows::Win32::System::Com::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,12 +69,33 @@ pub fn clock() -> (String, String) {
 }
 
 fn endpoint() -> Option<IAudioEndpointVolume> {
+    endpoint_of(eRender)
+}
+
+fn endpoint_of(flow: EDataFlow) -> Option<IAudioEndpointVolume> {
     // SAFETY: COM objects created and released here (COM is initialized on the UI thread).
     unsafe {
         let e: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let dev = e.GetDefaultAudioEndpoint(flow, eConsole).ok()?;
         dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
     }
+}
+
+/// Whether the default microphone is muted; None without a microphone.
+pub fn mic_muted() -> Option<bool> {
+    let ep = endpoint_of(eCapture)?;
+    // SAFETY: a plain getter.
+    unsafe { ep.GetMute().ok().map(|m| m.as_bool()) }
+}
+
+/// Mutes the default microphone or brings it back; returns the state now.
+pub fn set_mic_muted(muted: bool) -> Option<bool> {
+    let ep = endpoint_of(eCapture)?;
+    // SAFETY: a plain setter on the default microphone.
+    unsafe {
+        let _ = ep.SetMute(muted, std::ptr::null());
+    }
+    mic_muted()
 }
 
 pub fn volume() -> Option<(u32, bool)> {

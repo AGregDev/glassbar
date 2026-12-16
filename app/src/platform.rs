@@ -22,7 +22,10 @@ pub fn full_screen_busy() -> bool {
     use windows::Win32::UI::Shell::*;
     // SAFETY: writes into a local.
     match unsafe { SHQueryUserNotificationState() } {
-        Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
+        // Not QUNS_BUSY: Windows also says that for a screen-sized window of its own that shows
+        // nothing (the input experience), with the desktop in front. A full-screen window in
+        // front is found by its size (`covers_screen`).
+        Ok(s) => s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
         Err(_) => false,
     }
 }
@@ -86,6 +89,47 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     };
     // SAFETY: the strings live until the call returns.
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
+/// Runs a program as administrator with no window (Windows' consent prompt shows first) and
+/// waits for it, at most 30 s. True when it ran and finished with exit code 0. Called on a
+/// worker thread: it waits.
+pub fn run_admin_hidden(exe: &str, args: &str) -> bool {
+    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    let file = HSTRING::from(exe);
+    let params = HSTRING::from(args);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: w!("runas"),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    // SAFETY: the strings live until the call returns; the process handle it gives back is
+    // waited on and closed here.
+    unsafe {
+        if ShellExecuteExW(&mut info).is_err() || info.hProcess.is_invalid() {
+            return false;
+        }
+        let _ = WaitForSingleObject(info.hProcess, 30_000);
+        let mut code = 1u32;
+        let _ = GetExitCodeProcess(info.hProcess, &mut code);
+        let _ = CloseHandle(info.hProcess);
+        code == 0
+    }
+}
+
+/// Keeps the PC and its screens awake (`on`) or lets them sleep again as set in Windows. It
+/// holds for the UI thread, so it ends when Glassbar quits.
+pub fn stay_awake(on: bool) {
+    use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
+    let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
+    // SAFETY: a plain power request for this thread.
+    unsafe {
+        SetThreadExecutionState(flags);
+    }
 }
 
 /// A shortcut's program (lower case) and app ID.
