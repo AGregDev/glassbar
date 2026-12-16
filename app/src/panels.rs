@@ -14,8 +14,6 @@ const TILE_H: f32 = 76.0;
 const ROW_H: f32 = 40.0;
 const MEDIA_H: f32 = 76.0;
 const FOOTER_H: f32 = 56.0;
-/// The line naming the sound output under the volume.
-const OUTPUT_H: f32 = 18.0;
 /// A switched-on tile: light glass, dark ink.
 const ON: Color = Color(1.0, 1.0, 1.0, 0.90);
 const INK: Color = Color(0.07, 0.07, 0.09, 1.0);
@@ -24,9 +22,6 @@ const INK: Color = Color(0.07, 0.07, 0.09, 1.0);
 
 pub fn control_size(app: &App, s: f32) -> (f32, f32) {
     let mut h = PAD + TILE_H + PAD + ROW_H;
-    if output_name(app).is_some() {
-        h += OUTPUT_H;
-    }
     if app.controls.brightness.is_some() {
         h += 8.0 + ROW_H;
     }
@@ -62,29 +57,25 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         Some(false) => "Off",
         None => "Not available",
     };
+    // Two plain switches: the networks and the sound have panels of their own, from the dock.
     let tiles = [
-        (tile::WIFI, tile::WIFI_SETTINGS, net_icon, net_title, wifi_sub, wifi_on),
-        (tile::BLUETOOTH, tile::BLUETOOTH_SETTINGS, "bluetooth", "Bluetooth", bt_sub.to_owned(), bt == Some(true)),
+        (tile::WIFI, net_icon, net_title, wifi_sub, wifi_on),
+        (tile::BLUETOOTH, "bluetooth", "Bluetooth", bt_sub.to_owned(), bt == Some(true)),
     ];
-    for (n, (main, more, icon_name, title, sub, on)) in tiles.into_iter().enumerate() {
+    for (n, (main, icon_name, title, sub, on)) in tiles.into_iter().enumerate() {
         let r = Rect::new(p + n as f32 * (tw + 12.0 * s), p, tw, TILE_H * s);
-        let arrow = Rect::new(r.right() - 34.0 * s, r.y, 34.0 * s, r.h);
-        let body = Rect::new(r.x, r.y, r.w - arrow.w, r.h);
         let (bg, fg, sub_c) = if on { (ON, INK, Color(0.07, 0.07, 0.09, 0.62)) } else { (Color(1.0, 1.0, 1.0, 0.08), TEXT, DIM) };
         app.gfx.fill(r, bg, 14.0 * s);
-        if hover == Some(PopupSpot::Tile(main)) || hover == Some(PopupSpot::Tile(more)) {
+        if hover == Some(PopupSpot::Tile(main)) {
             app.gfx.fill(r, if on { Color(0.0, 0.0, 0.0, 0.06) } else { HOVER }, 14.0 * s);
         }
         draw_icon(app, icon_name, Rect::new(r.x + 14.0 * s, r.y + 13.0 * s, 20.0 * s, 20.0 * s), fg, s);
-        app.gfx.text(title, r.x + 14.0 * s, r.y + 39.0 * s, body.w - 18.0 * s, 13.0 * s, 500, fg, Align::Left, 1, 0.0);
-        app.gfx.text(&sub, r.x + 14.0 * s, r.y + 55.0 * s, body.w - 18.0 * s, 12.0 * s, 400, sub_c, Align::Left, 1, 0.0);
-        app.gfx.fill(Rect::new(arrow.x, r.y + 18.0 * s, 1.0, r.h - 36.0 * s), if on { Color(0.0, 0.0, 0.0, 0.10) } else { LINE }, 0.0);
-        draw_icon(app, "chevronRight", centered(arrow, 16.0 * s), if on { sub_c } else { DIM }, s);
-        hits.push((PopupSpot::Tile(more), arrow));
-        hits.push((PopupSpot::Tile(main), body));
+        app.gfx.text(title, r.x + 14.0 * s, r.y + 39.0 * s, r.w - 28.0 * s, 13.0 * s, 500, fg, Align::Left, 1, 0.0);
+        app.gfx.text(&sub, r.x + 14.0 * s, r.y + 55.0 * s, r.w - 28.0 * s, 12.0 * s, 400, sub_c, Align::Left, 1, 0.0);
+        hits.push((PopupSpot::Tile(main), r));
     }
     let mut y = p + TILE_H * s + p;
-    // Sound: mute, the volume, and Settings' sound page.
+    // Sound: mute and the volume (outputs and apps are the speaker's own panel).
     let (vol, muted) = app.status.volume.unwrap_or((0, true));
     let mute = Rect::new(p - 6.0 * s, y + (ROW_H * s - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s);
     if hover == Some(PopupSpot::Tile(tile::MUTE)) {
@@ -92,20 +83,10 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
     }
     draw_icon(app, if muted || vol == 0 { "volumeX" } else { "sound" }, centered(mute, 19.0 * s), TEXT, s);
     hits.push((PopupSpot::Tile(tile::MUTE), mute));
-    let more = Rect::new(w - p - 30.0 * s, mute.y, 36.0 * s, 36.0 * s);
-    if hover == Some(PopupSpot::Tile(tile::SOUND_SETTINGS)) {
-        app.gfx.fill(more, HOVER, 10.0 * s);
-    }
-    draw_icon(app, "chevronRight", centered(more, 16.0 * s), DIM, s);
-    hits.push((PopupSpot::Tile(tile::SOUND_SETTINGS), more));
-    let track = Rect::new(mute.right() + 8.0 * s, y, more.x - mute.right() - 16.0 * s, ROW_H * s);
+    let track = Rect::new(mute.right() + 8.0 * s, y, w - p - mute.right() - 8.0 * s, ROW_H * s);
     draw_slider(app, track, if muted { 0.0 } else { vol as f32 / 100.0 }, app.popup.slide == Some(slider::VOLUME), s);
     hits.push((PopupSpot::Slider(slider::VOLUME), track));
     y += ROW_H * s;
-    if let Some(name) = output_name(app) {
-        app.gfx.text(&name, track.x + 9.0 * s, y - 6.0 * s, track.w - 18.0 * s, 11.5 * s, 400, DIM, Align::Left, 1, 0.0);
-        y += OUTPUT_H * s;
-    }
     // Brightness, when a screen lets it be set.
     if let Some(b) = app.controls.brightness {
         y += 8.0 * s;
@@ -121,10 +102,10 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         let card = Rect::new(p, y, w - 2.0 * p, MEDIA_H * s);
         app.gfx.fill(card, Color(1.0, 1.0, 1.0, 0.07), 14.0 * s);
         let art = Rect::new(card.x + 12.0 * s, card.y + 12.0 * s, 52.0 * s, 52.0 * s);
-        crate::view::draw_art(app, np.art.as_deref(), art, 10.0 * s, s);
+        let with_art = crate::view::draw_art(app, np.art.as_deref(), art, 10.0 * s);
         let bw = 34.0 * s;
         let controls_x = card.right() - 8.0 * s - 3.0 * bw;
-        let tx = art.right() + 12.0 * s;
+        let tx = if with_art { art.right() + 12.0 * s } else { card.x + 16.0 * s };
         let tw = controls_x - tx - 6.0 * s;
         app.gfx.text(&np.title, tx, card.y + 18.0 * s, tw, 14.0 * s, 500, TEXT, Align::Left, 1, 0.0);
         let by = if np.app.is_empty() { np.artist.clone() } else if np.artist.is_empty() { np.app.clone() } else { format!("{} · {}", np.artist, np.app) };
@@ -148,9 +129,9 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         draw_icon(app, "battery", Rect::new(p, fy + 8.0 * s, 20.0 * s, 20.0 * s), DIM, s);
         app.gfx.text(&text, p + 28.0 * s, fy + 9.0 * s, 160.0 * s, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
     }
-    let names = [(tile::DOCK, "dock"), (tile::CAPTURE, "scissors"), (tile::SETTINGS, "settings"), (tile::POWER, "shutdown")];
+    let names = [(tile::CAPTURE, "scissors"), (tile::SETTINGS, "settings"), (tile::POWER, "shutdown")];
     for (n, (t, name)) in names.into_iter().enumerate() {
-        let b = Rect::new(w - p + 6.0 * s - (4 - n) as f32 * 40.0 * s, fy, 36.0 * s, 36.0 * s);
+        let b = Rect::new(w - p + 6.0 * s - (3 - n) as f32 * 40.0 * s, fy, 36.0 * s, 36.0 * s);
         if hover == Some(PopupSpot::Tile(t)) {
             app.gfx.fill(b, HOVER, 10.0 * s);
         }
@@ -179,16 +160,7 @@ pub fn sound_size(app: &App, s: f32) -> (f32, f32) {
 pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
     let hover = app.popup.hover;
     let p = PAD * s;
-    let mut y = 8.0 * s;
-    // Back to the control center, and the page's name.
-    let back = Rect::new(p - 8.0 * s, y + 4.0 * s, 36.0 * s, 36.0 * s);
-    if hover == Some(PopupSpot::Tile(tile::BACK)) {
-        app.gfx.fill(back, HOVER, 10.0 * s);
-    }
-    draw_icon(app, "chevronLeft", centered(back, 18.0 * s), TEXT, s);
-    hits.push((PopupSpot::Tile(tile::BACK), back));
-    app.gfx.text("Sound", back.right() + 6.0 * s, y + 12.0 * s, w - back.right() - p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
-    y += HEAD_H * s;
+    let mut y = draw_head(app, "Sound", false, w, s, hits);
     // The outputs: the one in use has a check.
     app.gfx.text("Output", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, DIM, Align::Left, 1, 0.0);
     y += LABEL_H * s;
@@ -259,23 +231,23 @@ pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     hits.push((PopupSpot::Tile(tile::MORE_SOUND), link));
 }
 
-/// The sound output in use, named under the control center's volume.
-fn output_name(app: &App) -> Option<String> {
-    let id = app.mixer.default.as_deref()?;
-    app.mixer.outputs.iter().find(|o| o.id == id).map(|o| o.name.clone())
-}
-
 /// A page's back arrow and name.
-fn draw_head(app: &mut App, title: &str, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) -> f32 {
+/// A panel's title; with `back`, an arrow back to the control center before it (its own pages
+/// only: the network and sound panels stand alone).
+fn draw_head(app: &mut App, title: &str, back: bool, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) -> f32 {
     let p = PAD * s;
     let y = 8.0 * s;
-    let back = Rect::new(p - 8.0 * s, y + 4.0 * s, 36.0 * s, 36.0 * s);
-    if app.popup.hover == Some(PopupSpot::Tile(tile::BACK)) {
-        app.gfx.fill(back, HOVER, 10.0 * s);
+    let mut x = p;
+    if back {
+        let b = Rect::new(p - 8.0 * s, y + 4.0 * s, 36.0 * s, 36.0 * s);
+        if app.popup.hover == Some(PopupSpot::Tile(tile::BACK)) {
+            app.gfx.fill(b, HOVER, 10.0 * s);
+        }
+        draw_icon(app, "chevronLeft", centered(b, 18.0 * s), TEXT, s);
+        hits.push((PopupSpot::Tile(tile::BACK), b));
+        x = b.right() + 6.0 * s;
     }
-    draw_icon(app, "chevronLeft", centered(back, 18.0 * s), TEXT, s);
-    hits.push((PopupSpot::Tile(tile::BACK), back));
-    app.gfx.text(title, back.right() + 6.0 * s, y + 12.0 * s, w - back.right() - p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+    app.gfx.text(title, x, y + 12.0 * s, w - x - p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
     y + HEAD_H * s
 }
 
@@ -351,9 +323,8 @@ fn device_row(app: &mut App, icon_name: &'static str, name: &str, sub: &str, on:
 pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
     let hover = app.popup.hover;
     let p = PAD * s;
-    let mut y = draw_head(app, "Network", w, s, hits);
+    let mut y = draw_head(app, "Network", false, w, s, hits);
     let c = app.controls.clone();
-    let wired_in_use = app.status.net == Net::Wired;
     let mut first = true;
     if !c.wired.is_empty() {
         first = false;
@@ -361,7 +332,6 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
             let sub = match (a.enabled, a.connected) {
                 (false, _) => "Off",
                 (true, false) => "No cable",
-                (true, true) if wired_in_use => "Connected, in use",
                 (true, true) => "Connected",
             };
             device_row(app, "network", &a.name, sub, a.enabled, PopupSpot::Wired(n), y, w, s, hits);
@@ -376,13 +346,13 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         }
         y += 8.0 * s;
         let joined = c.wlans.iter().find(|n| n.connected).map(|n| n.ssid.clone());
+        // The network joined has its own row, checked, just below.
         let sub = match (on, joined) {
-            (false, _) => "Off".to_owned(),
-            (true, Some(ssid)) if !wired_in_use => format!("{ssid}, in use"),
-            (true, Some(ssid)) => ssid,
-            (true, None) => "Not connected".to_owned(),
+            (false, _) => "Off",
+            (true, Some(_)) => "On",
+            (true, None) => "Not connected",
         };
-        device_row(app, if on { "wifi" } else { "wifiOff" }, "Wi-Fi", &sub, on, PopupSpot::Tile(tile::WIFI_SWITCH), y, w, s, hits);
+        device_row(app, if on { "wifi" } else { "wifiOff" }, "Wi-Fi", sub, on, PopupSpot::Tile(tile::WIFI_SWITCH), y, w, s, hits);
         y += NET_ROW_H * s;
         if on && c.wlans.is_empty() {
             app.gfx.text("Looking for networks…", p + 32.0 * s, y + 16.0 * s, w - 2.0 * p - 32.0 * s, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
@@ -437,7 +407,7 @@ pub fn dock_size(s: f32) -> (f32, f32) {
 pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
     let hover = app.popup.hover;
     let p = PAD * s;
-    let mut y = draw_head(app, "Dock", w, s, hits);
+    let mut y = draw_head(app, "Dock", true, w, s, hits);
     for (n, label) in DOCK_SWITCHES {
         let on = match n {
             crate::ui::setting::ALWAYS_SHOW => !app.store.flag("autoHide"),
@@ -455,7 +425,7 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
         y += OUT_H * s;
     }
     y += 8.0 * s;
-    draw_label(app, "Search the web from Start with", y, w, s, true);
+    draw_label(app, "Web search in the launcher", y, w, s, true);
     y += LABEL_H * s;
     let web = app.web_search();
     for (n, name) in ENGINES.iter().enumerate() {
@@ -470,9 +440,7 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
         if hover == Some(PopupSpot::Engine(n)) {
             app.gfx.fill(r, HOVER, 10.0 * s);
         }
-        let icon_name = if n < crate::ui::WEB.len() { "globe" } else { "close" };
-        draw_icon(app, icon_name, Rect::new(p, y + 10.0 * s, 20.0 * s, 20.0 * s), if current { TEXT } else { DIM }, s);
-        app.gfx.text(name, p + 32.0 * s, y + 11.0 * s, w - 2.0 * p - 60.0 * s, 13.0 * s, if current { 500 } else { 400 }, TEXT, Align::Left, 1, 0.0);
+        app.gfx.text(name, p, y + 11.0 * s, w - 2.0 * p - 28.0 * s, 13.0 * s, if current { 500 } else { 400 }, TEXT, Align::Left, 1, 0.0);
         if current {
             draw_icon(app, "check", Rect::new(w - p - 18.0 * s, y + 11.0 * s, 18.0 * s, 18.0 * s), TEXT, s);
         }
@@ -542,7 +510,7 @@ pub fn calendar_size(s: f32) -> (f32, f32) {
     (CAL_W * s, (GRID_TOP + 6.0 * CELL + 12.0 + 48.0) * s)
 }
 
-const GRID_TOP: f32 = 168.0;
+const GRID_TOP: f32 = 124.0;
 
 /// Today, as (year, month 1-12, day). A QA run uses a fixed day.
 pub fn today() -> (i32, u32, u32) {
@@ -612,22 +580,20 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     let hover = app.popup.hover;
     let p = 20.0 * s;
     let (ty, tm, td) = today();
-    // The time and the whole date.
-    let time = app.status.time.clone();
-    app.gfx.text(&time, p, 18.0 * s, w - 2.0 * p, 34.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+    // Today's whole date (the dock shows the time); from another month, a click comes back.
     let long = date_text(ty, tm, td, "dddd, MMMM d, yyyy");
-    let today_r = Rect::new(p - 6.0 * s, 64.0 * s, w - 2.0 * p + 12.0 * s, 26.0 * s);
+    let today_r = Rect::new(p - 6.0 * s, 14.0 * s, w - 2.0 * p + 12.0 * s, 32.0 * s);
     if month != 0 && hover == Some(PopupSpot::Tile(tile::TODAY)) {
         app.gfx.fill(today_r, HOVER, 8.0 * s);
     }
-    app.gfx.text(&long, p, 68.0 * s, w - 2.0 * p, 13.0 * s, 400, if month != 0 { TEXT } else { DIM }, Align::Left, 1, 0.0);
+    app.gfx.text(&long, p, 20.0 * s, w - 2.0 * p, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
     hits.push((PopupSpot::Tile(tile::TODAY), today_r));
-    app.gfx.fill(Rect::new(0.0, 104.0 * s, w, 1.0), LINE, 0.0);
+    app.gfx.fill(Rect::new(0.0, 60.0 * s, w, 1.0), LINE, 0.0);
     // The month, with previous and next.
     let (y, m) = add_months(ty, tm, month);
-    app.gfx.text(&date_text(y, m, 1, "MMMM yyyy"), p, 122.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+    app.gfx.text(&date_text(y, m, 1, "MMMM yyyy"), p, 78.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
     for (n, (d, name)) in [(-1, "chevronLeft"), (1, "chevronRight")].into_iter().enumerate() {
-        let b = Rect::new(w - p - 64.0 * s + n as f32 * 34.0 * s, 116.0 * s, 30.0 * s, 30.0 * s);
+        let b = Rect::new(w - p - 64.0 * s + n as f32 * 34.0 * s, 72.0 * s, 30.0 * s, 30.0 * s);
         if hover == Some(PopupSpot::Month(d)) {
             app.gfx.fill(b, HOVER, 8.0 * s);
         }
@@ -642,7 +608,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     for c in 0..7u32 {
         let wd = (first + c) % 7;
         let name: String = date_text(2026, 1, 4 + wd, "ddd").chars().take(2).collect();
-        app.gfx.text(&name, gx + c as f32 * cw, 150.0 * s, cw, 12.0 * s, 500, FAINT, Align::Center, 1, 0.0);
+        app.gfx.text(&name, gx + c as f32 * cw, 106.0 * s, cw, 12.0 * s, 500, FAINT, Align::Center, 1, 0.0);
     }
     let lead = (weekday(y, m, 1) + 7 - first) % 7;
     let (py, pm) = add_months(y, m, -1);
@@ -672,15 +638,8 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
         };
         app.gfx.text(&d.to_string(), r.x, r.y + (r.h - 18.0 * s) / 2.0, r.w, 13.0 * s, if is_today { 600 } else { 400 }, c, Align::Center, 1, 0.0);
     }
-    // Windows' notifications, one click away.
-    let fy = h - 48.0 * s;
-    app.gfx.fill(Rect::new(0.0, fy, w, 1.0), LINE, 0.0);
-    let b = Rect::new(p - 8.0 * s, fy + 8.0 * s, 150.0 * s, 32.0 * s);
-    if hover == Some(PopupSpot::Tile(tile::NOTIFICATIONS)) {
-        app.gfx.fill(b, HOVER, 8.0 * s);
-    }
-    app.gfx.text("Notifications", b.x + 8.0 * s, b.y + 7.0 * s, b.w - 16.0 * s, 13.0 * s, 400, DIM, Align::Left, 1, 0.0);
-    hits.push((PopupSpot::Tile(tile::NOTIFICATIONS), b));
+    // Windows' notifications, one click away, a link like the other panels' footers.
+    draw_link(app, "Notifications", tile::NOTIFICATIONS, h - 48.0 * s, w, s, hits);
 }
 
 #[cfg(test)]

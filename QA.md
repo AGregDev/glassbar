@@ -26,6 +26,17 @@ A release passes all of these:
 
 ## Results
 
+### 0.3.4, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1` (inside `qa\media.ps1`): 94 of 94 passed, none skipped. Private memory 55.5 MB,
+  idle CPU 0.00 %, 16 threads, X1 unchanged. New: C17 (the sound panel has no back arrow),
+  C23 (the Wi-Fi and Bluetooth tiles are plain switches); N1 now opens the network panel from
+  its dock button, without a back arrow; C1 checks the dock's menu has no Taskbar settings.
+- Flicker: pop-ups and the launcher are drawn before they are shown, moved or resized, and
+  the network and volume buttons open their own page directly (no frame of quick settings).
+- `qa\desktop.ps1` on the installed 0.3.4: 11 of 11.
+
 ### 0.3.3, 2026-12-17
 
 - Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).

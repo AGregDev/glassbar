@@ -345,8 +345,7 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
         Spot::Media => {
             let Some(p) = app.playing.clone() else { return };
             let art = Rect::new(r.x + 6.0 * s, r.y + (r.h - 34.0 * s) / 2.0, 34.0 * s, 34.0 * s);
-            draw_art(app, p.art.as_deref(), art, 8.0 * s, s);
-            let tx = art.right() + 10.0 * s;
+            let tx = if draw_art(app, p.art.as_deref(), art, 8.0 * s) { art.right() + 10.0 * s } else { r.x + 10.0 * s };
             let tw = r.right() - tx - 4.0 * s;
             let mid = r.y + r.h / 2.0;
             app.gfx.text(&p.title, tx, mid - 17.0 * s, tw, 13.0 * s, 500, TEXT, Align::Left, 1, 0.0);
@@ -370,13 +369,10 @@ pub fn draw_filled(app: &mut App, name: &'static str, r: Rect, c: Color) {
     }
 }
 
-/// Album or video art, or a quiet tile with a note when there is none.
-pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f32, s: f32) {
-    let drawn = art.is_some_and(|p| app.gfx.image(p, r, Fit::Cover, radius, 1.0).is_some());
-    if !drawn {
-        app.gfx.fill(r, Color(1.0, 1.0, 1.0, 0.10), radius);
-        draw_icon(app, "sound", centered(r, r.w * 0.5), DIM, s);
-    }
+/// Album or video art; nothing without it (a speaker there read as a second volume button).
+/// True when drawn: the text then starts after it.
+pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f32) -> bool {
+    art.is_some_and(|p| app.gfx.image(p, r, Fit::Cover, radius, 1.0).is_some())
 }
 
 /// Moves each button's magnification toward its target (the hovered button most, its
@@ -550,15 +546,11 @@ pub fn draw_launcher(app: &mut App) {
     app.gfx.fill(Rect::new(0.0, fy, w, 1.0), LINE, 0.0);
     let b = 36.0 * s;
     let power = Rect::new(w - 20.0 * s - b, fy + (FOOTER_H * s - b) / 2.0, b, b);
-    let settings = Rect::new(power.x - b - 6.0 * s, power.y, b, b);
-    for (spot, r, name) in [(LSpot::Settings, settings, "settings"), (LSpot::Power, power, "shutdown")] {
-        if app.launcher.hover == Some(spot) {
-            app.gfx.fill(r, HOVER, 8.0 * s);
-        }
-        draw_icon(app, name, centered(r, 18.0 * s), TEXT, s);
-        hits.push((spot, r));
+    if app.launcher.hover == Some(LSpot::Power) {
+        app.gfx.fill(power, HOVER, 8.0 * s);
     }
-    app.gfx.text(&format!("{} apps", app.entries.len()), 24.0 * s, fy + (FOOTER_H * s - 16.0 * s) / 2.0, 200.0 * s, 12.0 * s, 400, FAINT, Align::Left, 0, 0.0);
+    draw_icon(app, "shutdown", centered(power, 18.0 * s), TEXT, s);
+    hits.push((LSpot::Power, power));
     app.launcher.hits = hits;
 }
 

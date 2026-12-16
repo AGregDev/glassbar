@@ -252,39 +252,59 @@ fn draw_all(app: &mut App) {
         }
     }
     if app.launcher.open && app.launcher.dirty {
-        app.launcher.dirty = false;
-        let l = &app.launcher;
-        glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
-        let (w, h) = (app.launcher.w as u32, app.launcher.h as u32);
-        if app.launcher.surface.is_none() {
-            app.launcher.surface = app.gfx.surface(app.launcher.hwnd, w, h).ok();
-        }
-        if let Some(mut s) = app.launcher.surface.take() {
-            if app.gfx.begin(&mut s, w, h, t).is_ok() {
-                view::draw_launcher(app);
-                let _ = app.gfx.end(&mut s);
-            }
-            app.launcher.surface = Some(s);
-        }
+        draw_launcher_now(app);
     }
     if app.popup.kind.is_some() && app.popup.dirty {
-        app.popup.dirty = false;
-        let p = &app.popup;
-        glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
-        let (w, h) = (app.popup.w as u32, app.popup.h as u32);
-        if app.popup.surface.is_none() {
-            app.popup.surface = app.gfx.surface(app.popup.hwnd, w, h).ok();
-        }
-        if let Some(mut s) = app.popup.surface.take() {
-            if app.gfx.begin(&mut s, w, h, t).is_ok() {
-                view::draw_popup(app);
-                let _ = app.gfx.end(&mut s);
-            }
-            app.popup.surface = Some(s);
-        }
+        draw_popup_now(app);
     }
     if app.animating {
         set_timer(app.main, T_ANIM, 15);
+    }
+}
+
+/// Draws the launcher now. Called before it is shown too, so it never shows the picture it
+/// had when it last closed (an old search) for a frame.
+pub fn draw_launcher_now(app: &mut App) {
+    if !app.launcher.open {
+        return;
+    }
+    let t = now();
+    app.launcher.dirty = false;
+    let l = &app.launcher;
+    glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
+    let (w, h) = (app.launcher.w as u32, app.launcher.h as u32);
+    if app.launcher.surface.is_none() {
+        app.launcher.surface = app.gfx.surface(app.launcher.hwnd, w, h).ok();
+    }
+    if let Some(mut s) = app.launcher.surface.take() {
+        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+            view::draw_launcher(app);
+            let _ = app.gfx.end(&mut s);
+        }
+        app.launcher.surface = Some(s);
+    }
+}
+
+/// Draws the pop-up now. Called before it is shown, moved or resized too: shown first, it
+/// would flash the last panel's picture (or that picture stretched) until the next draw.
+pub fn draw_popup_now(app: &mut App) {
+    if app.popup.kind.is_none() {
+        return;
+    }
+    let t = now();
+    app.popup.dirty = false;
+    let p = &app.popup;
+    glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
+    let (w, h) = (app.popup.w as u32, app.popup.h as u32);
+    if app.popup.surface.is_none() {
+        app.popup.surface = app.gfx.surface(app.popup.hwnd, w, h).ok();
+    }
+    if let Some(mut s) = app.popup.surface.take() {
+        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+            view::draw_popup(app);
+            let _ = app.gfx.end(&mut s);
+        }
+        app.popup.surface = Some(s);
     }
 }
 
@@ -1276,10 +1296,6 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
                 Some(LSpot::Row(r)) => {
                     app.launcher.sel = r;
                     app.run_row(r, false);
-                }
-                Some(LSpot::Settings) => {
-                    app.close_launcher();
-                    apps::launch(&apps::Launch::Open("ms-settings:".into()), false);
                 }
                 Some(LSpot::Power) => {
                     let r = app.launcher.hits.iter().find(|(s, _)| *s == LSpot::Power).map(|(_, r)| *r).unwrap_or_default();

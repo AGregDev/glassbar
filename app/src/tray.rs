@@ -248,32 +248,42 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
 }
 
 /// Reads Windows' setting of which icons show on the taskbar again (it may have been changed
-/// in Settings since each icon came).
+/// in Settings since each icon came). The registry is read once for all the icons.
 pub fn refresh_promoted() {
+    let shown = shown_programs();
     TRAY.with(|t| {
         for i in &mut t.borrow_mut().icons {
-            i.promoted = promoted(&i.exe);
+            i.promoted = is_promoted(&i.exe, &shown);
         }
     });
 }
 
 /// Whether Windows shows this program's icons on the taskbar rather than behind the overflow
-/// button: Settings, Personalization, Taskbar, "Other system tray icons"
-/// (`HKCU\Control Panel\NotifyIconSettings\*`, `IsPromoted`). As in Windows 11, an icon is
-/// shown only when that setting is on: without one (a new program, or a setting never
-/// touched) it waits behind the arrow.
+/// button (`shown_programs`). As in Windows 11, an icon is shown only when that setting is on:
+/// without one (a new program, or a setting never touched) it waits behind the arrow.
 fn promoted(exe: &str) -> bool {
+    exe.is_empty() || is_promoted(exe, &shown_programs())
+}
+
+/// `exe` is among the programs shown. A program can have several entries (one per icon it
+/// ever showed): any one shown shows it. `exe` is a bare file name when the program runs as
+/// administrator.
+fn is_promoted(exe: &str, shown: &[String]) -> bool {
+    exe.is_empty() || shown.iter().any(|p| p == exe || (!exe.contains('\\') && p.rsplit('\\').next() == Some(exe)))
+}
+
+/// The programs whose icons Windows shows on the taskbar: Settings, Personalization, Taskbar,
+/// "Other system tray icons" (`HKCU\Control Panel\NotifyIconSettings\*`, `IsPromoted` on),
+/// as lower-case paths.
+fn shown_programs() -> Vec<String> {
     use windows::Win32::System::Registry::*;
-    if exe.is_empty() {
-        return true;
-    }
+    let mut out = Vec::new();
     let mut root = HKEY::default();
     // SAFETY: registry reads into local buffers of the given sizes; every key opened is closed.
     unsafe {
         if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Control Panel\\NotifyIconSettings"), None, KEY_READ, &mut root).is_err() {
-            return false;
+            return out;
         }
-        let mut answer = false;
         let mut i = 0u32;
         loop {
             let mut name = [0u16; 64];
@@ -286,29 +296,20 @@ fn promoted(exe: &str) -> bool {
             if RegOpenKeyExW(root, PCWSTR(name.as_ptr()), None, KEY_READ, &mut key).is_err() {
                 continue;
             }
+            let (mut v, mut vs) = (0u32, 4u32);
+            let on = RegQueryValueExW(key, w!("IsPromoted"), None, None, Some((&mut v as *mut u32).cast()), Some(&mut vs)).is_ok() && v != 0;
             let mut path = [0u16; 520];
             let mut size = (path.len() * 2) as u32;
-            let got = RegQueryValueExW(key, w!("ExecutablePath"), None, None, Some(path.as_mut_ptr().cast()), Some(&mut size)).is_ok();
-            let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-            let p = String::from_utf16_lossy(&path[..n]);
-            let p = crate::apps::path_of_app_id(&p).unwrap_or_else(|| p.to_lowercase());
-            // A program can have several entries (one per icon it ever showed): any one shown
-            // shows it.
-            // `exe` is a bare file name when the program runs as administrator.
-            let same = p == exe || (!exe.contains('\\') && p.rsplit('\\').next() == Some(exe));
-            if got && same {
-                let (mut v, mut vs) = (0u32, 4u32);
-                if RegQueryValueExW(key, w!("IsPromoted"), None, None, Some((&mut v as *mut u32).cast()), Some(&mut vs)).is_ok() && v != 0 {
-                    answer = true;
-                    let _ = RegCloseKey(key);
-                    break;
-                }
+            if on && RegQueryValueExW(key, w!("ExecutablePath"), None, None, Some(path.as_mut_ptr().cast()), Some(&mut size)).is_ok() {
+                let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+                let p = String::from_utf16_lossy(&path[..n]);
+                out.push(crate::apps::path_of_app_id(&p).unwrap_or_else(|| p.to_lowercase()));
             }
             let _ = RegCloseKey(key);
         }
         let _ = RegCloseKey(root);
-        answer
     }
+    out
 }
 
 /// Takes WM_COPYDATA sent to the host. Some(answer) when it was a `Shell_NotifyIcon` call.

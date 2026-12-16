@@ -202,21 +202,15 @@ pub mod tile {
     pub const CAPTURE: u8 = 3;
     pub const SETTINGS: u8 = 4;
     pub const POWER: u8 = 5;
-    pub const WIFI_SETTINGS: u8 = 6;
     pub const PREVIOUS: u8 = 7;
     pub const PLAY: u8 = 8;
     pub const NEXT: u8 = 9;
     pub const NOTIFICATIONS: u8 = 10;
     pub const TODAY: u8 = 11;
-    pub const BLUETOOTH_SETTINGS: u8 = 12;
-    /// The arrow next to the volume: the sound page (outputs and each app's volume).
-    pub const SOUND_SETTINGS: u8 = 13;
-    /// The sound page's back arrow.
+    /// The dock and power pages' back arrow.
     pub const BACK: u8 = 14;
     /// The sound page's link to Settings' sound page.
     pub const MORE_SOUND: u8 = 15;
-    /// The footer's dock button: the dock page.
-    pub const DOCK: u8 = 16;
     /// The network page's link to Settings' network page.
     pub const MORE_NETWORK: u8 = 21;
     /// The dock page's link to Settings' taskbar page.
@@ -293,7 +287,6 @@ pub struct Popup {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LSpot {
     Row(usize),
-    Settings,
     Power,
 }
 
@@ -839,10 +832,7 @@ impl App {
             && was.as_ref() != Some(&target)
         {
             self.page_spot = Some(spot);
-            match target {
-                PopupKind::Sound => self.sound_page(true),
-                k => self.go_page(k),
-            }
+            self.go_page(target);
             self.dirty_bars();
             return;
         }
@@ -882,14 +872,11 @@ impl App {
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media | Spot::Control => {
                 if press != Press::Right && !matches!(was, Some(k) if k.page()) {
                     self.page_spot = Some(spot);
-                    self.open_panel(bar, PopupKind::Control, spot);
                     // The network and the speaker open their own pages; the control center's
-                    // button, the battery and what is playing open the quick settings.
-                    match self.page_of(spot) {
-                        Some(PopupKind::Network) => self.go_page(PopupKind::Network),
-                        Some(PopupKind::Sound) => self.sound_page(true),
-                        _ => {}
-                    }
+                    // button, the battery and what is playing open the quick settings. The page
+                    // opens as itself: never a frame of the quick settings first.
+                    let kind = self.page_of(spot).unwrap_or(PopupKind::Control);
+                    self.open_panel(bar, kind, spot);
                 }
             }
             Spot::Clock => {
@@ -1059,7 +1046,6 @@ impl App {
     fn bar_menu(&mut self, bar: usize, spot: Spot) {
         let m = vec![
             with_icon(cmd::TASK_MANAGER, "Task Manager", "activity"),
-            with_icon(cmd::TASKBAR_SETTINGS, "Taskbar settings", "monitor"),
             sep(),
             toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
@@ -1101,11 +1087,12 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
+        // Drawn before it shows: never a frame of the last pop-up's picture.
+        crate::draw_popup_now(self);
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        self.popup.dirty = true;
         crate::start_panel_timer(self.main);
     }
 
@@ -1236,7 +1223,8 @@ impl App {
             }
             (_, cmd::DOCK_SETTINGS) => {
                 let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
-                self.open_panel(bar, PopupKind::Dock, Spot::Net);
+                self.page_spot = Some(Spot::Control);
+                self.open_panel(bar, PopupKind::Dock, Spot::Control);
             }
             (_, cmd::QUIT) => {
                 self.quit = true;
@@ -1306,13 +1294,7 @@ impl App {
 
     /// Opens a panel above a dock spot. It stays until clicked off (`T_PANEL` in main).
     pub fn open_panel(&mut self, bar: usize, kind: PopupKind, spot: Spot) {
-        if kind == PopupKind::Control {
-            crate::controls::refresh(self.main.0 as isize);
-            self.controls = crate::controls::snapshot();
-            self.status_tick();
-            // The output in use, named under the volume.
-            self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
-        }
+        self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
         self.popup.bar = bar;
         self.set_popup(Some(kind), Some(spot));
@@ -1372,11 +1354,12 @@ impl App {
         }
         self.popup.y += self.popup.h - h;
         (self.popup.w, self.popup.h) = (w, h);
+        // The new page drawn at its size first, then the window moved: no stretched frame.
+        crate::draw_popup_now(self);
         // SAFETY: moves our own window without activating it.
         unsafe {
             let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        self.popup.dirty = true;
     }
 
     /// A slider moved to `frac` (0 to 1) of its width.
@@ -1424,8 +1407,6 @@ impl App {
                     crate::controls::set_radio(crate::controls::Radio::Bluetooth, !on, main);
                 }
             }
-            tile::WIFI_SETTINGS => self.go_page(PopupKind::Network),
-            tile::DOCK => self.go_page(PopupKind::Dock),
             tile::WIFI_SWITCH => {
                 if let Some(on) = self.controls.wifi {
                     crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
@@ -1439,13 +1420,8 @@ impl App {
                 self.hide_popup();
                 status::open("ms-settings:taskbar");
             }
-            tile::BLUETOOTH_SETTINGS => {
-                self.hide_popup();
-                status::open("ms-settings:bluetooth");
-            }
-            tile::SOUND_SETTINGS => self.sound_page(true),
-            // Back from the sound or power page.
-            tile::BACK => self.sound_page(false),
+            // Back from the dock or power page.
+            tile::BACK => self.go_page(PopupKind::Control),
             tile::MORE_SOUND => {
                 self.hide_popup();
                 status::open("ms-settings:sound");
@@ -1487,28 +1463,48 @@ impl App {
         }
     }
 
-    /// Turns the control center to one of its pages (the network page reads the networks
-    /// again first). The panel keeps its bottom edge where it is.
     /// The control center's page a dock button opens.
     fn page_of(&self, spot: Spot) -> Option<PopupKind> {
         match spot {
-            Spot::Net if self.controls.wifi.is_some() || !self.controls.wired.is_empty() => Some(PopupKind::Network),
+            Spot::Net => Some(PopupKind::Network),
             Spot::Volume => Some(PopupKind::Sound),
-            Spot::Net | Spot::Battery | Spot::Media | Spot::Control => Some(PopupKind::Control),
+            Spot::Battery | Spot::Media | Spot::Control => Some(PopupKind::Control),
             _ => None,
         }
     }
 
+    /// Turns the open control center to one of its pages, its data read first. The panel keeps
+    /// its bottom edge where it is.
     fn go_page(&mut self, kind: PopupKind) {
-        if kind == PopupKind::Network {
-            crate::controls::refresh_network(self.main.0 as isize);
-            self.controls = crate::controls::snapshot();
-        }
+        self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
         self.popup.kind = Some(kind);
         self.popup.hover = None;
         self.fit_panel();
         self.popup.dirty = true;
+    }
+
+    /// Reads what a page shows before it is drawn: the radios and the network name (quick
+    /// settings, network page), the adapters and Wi-Fi networks, or the sound outputs and apps.
+    /// What the threads find later redraws it (`controls_changed`).
+    fn load_page(&mut self, kind: &PopupKind) {
+        match kind {
+            PopupKind::Control | PopupKind::Network => {
+                crate::controls::refresh(self.main.0 as isize);
+                if *kind == PopupKind::Network {
+                    crate::controls::refresh_network(self.main.0 as isize);
+                } else {
+                    self.status_tick();
+                }
+                self.controls = crate::controls::snapshot();
+            }
+            PopupKind::Sound => {
+                self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
+                self.mixer_at = std::time::Instant::now();
+                self.want_mixer_icons();
+            }
+            _ => {}
+        }
     }
 
     /// The dock page's switches.
@@ -1548,21 +1544,6 @@ impl App {
             self.hide_popup();
             status::open("ms-settings:network-wifi");
         }
-    }
-
-    /// Turns the control center to its sound page (`true`) or back. The panel keeps its bottom
-    /// edge where it is.
-    fn sound_page(&mut self, open: bool) {
-        if open {
-            self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
-            self.mixer_at = std::time::Instant::now();
-            self.want_mixer_icons();
-        }
-        crate::log(&format!("panel {}", if open { "Sound" } else { "Control" }));
-        self.popup.kind = Some(if open { PopupKind::Sound } else { PopupKind::Control });
-        self.popup.hover = None;
-        self.fit_panel();
-        self.popup.dirty = true;
     }
 
     /// While the sound page is open: outputs and apps that came, went or changed elsewhere
@@ -1659,12 +1640,15 @@ impl App {
             self.popup.w = w;
             self.popup.h = h;
             self.popup.hover = None;
+            // Drawn before it shows or moves: never a frame of the last pop-up's picture.
+            crate::draw_popup_now(self);
             // SAFETY: moves and shows our own window without activating it.
             unsafe {
                 let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             }
+        } else {
+            self.popup.dirty = true;
         }
-        self.popup.dirty = true;
         crate::start_leave_timer(self.main);
     }
 
@@ -1981,6 +1965,8 @@ impl App {
             self.place_bar(i);
         }
         crate::log("launcher open");
+        // Drawn before it shows: never a frame of the last search.
+        crate::draw_launcher_now(self);
         // SAFETY: shows our own window and gives it the keyboard.
         unsafe {
             let _ = SetWindowPos(self.launcher.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
@@ -2188,11 +2174,11 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
+        crate::draw_popup_now(self);
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
-        self.popup.dirty = true;
         crate::start_panel_timer(self.main);
     }
 
@@ -2240,6 +2226,7 @@ impl App {
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
+            "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
             "items": items,
             "tray": tray,
