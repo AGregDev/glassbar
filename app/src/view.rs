@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "moon", "copy", "columns", "toggles", "dock", "quit", "file"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "monitor", "toggles", "dock", "quit", "file"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -65,10 +65,7 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
     let top = (h - slot) / 2.0;
     let mut x = size::PAD * s;
     let mut hits: Vec<(Spot, Rect)> = Vec::new();
-    for spot in [Spot::Launcher, Spot::TaskView] {
-        hits.push((spot, Rect::new(x, top, slot, slot)));
-        x += slot;
-    }
+    // No Start button: the Windows key opens the launcher.
     if app.sofa.is_some() {
         hits.push((Spot::Sofa, Rect::new(x, top, slot, slot)));
         x += slot;
@@ -588,7 +585,6 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
         }
         PopupKind::Network => crate::panels::network_size(app, s),
         PopupKind::Dock => crate::panels::dock_size(s),
-        PopupKind::Project => crate::panels::project_size(s),
         PopupKind::Menu => menu_size(app, s),
         PopupKind::Control => crate::panels::control_size(app, s),
         PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
@@ -663,7 +659,6 @@ pub fn draw_popup(app: &mut App) {
         }
         PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
         PopupKind::Dock => crate::panels::draw_dock(app, w, s, &mut hits),
-        PopupKind::Project => crate::panels::draw_project(app, w, s, &mut hits),
         PopupKind::Menu => draw_menu(app, w, s, &mut hits),
         PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
         PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),

@@ -177,8 +177,6 @@ pub enum PopupSpot {
     Setting(u8),
     /// The dock page: a web search engine (`WEB`, then off).
     Engine(usize),
-    /// The project page: a display mode (`PROJECT_MODES`).
-    Mode(u8),
     Window(usize),
     Close(usize),
     Tray(usize),
@@ -219,14 +217,6 @@ pub mod tile {
     pub const MORE_SOUND: u8 = 15;
     /// The footer's dock button: the dock page.
     pub const DOCK: u8 = 16;
-    /// The microphone's mute.
-    pub const MIC: u8 = 17;
-    /// Keep the PC and the screen awake.
-    pub const AWAKE: u8 = 18;
-    /// Win+P: Windows' display switcher.
-    pub const PROJECT: u8 = 19;
-    /// Win+K: Windows' cast panel.
-    pub const DARK: u8 = 20;
     /// The network page's link to Settings' network page.
     pub const MORE_NETWORK: u8 = 21;
     /// The dock page's link to Settings' taskbar page.
@@ -267,8 +257,6 @@ pub enum PopupKind {
     Network,
     /// The control center's dock page: the dock's few settings.
     Dock,
-    /// The control center's project page: PC screen only, duplicate, extend, second screen.
-    Project,
     /// A menu (`App::menu`), drawn as glass like the panels.
     Menu,
 }
@@ -276,11 +264,11 @@ pub enum PopupKind {
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Project | PopupKind::Menu)
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
     }
     /// A page of the control center (it keeps its bottom edge when it changes size).
     pub fn page(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock | PopupKind::Project)
+        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
 }
 
@@ -456,14 +444,6 @@ pub struct App {
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
-    /// The microphone is muted (None: no microphone), read when the control center opens.
-    pub mic: Option<bool>,
-    /// Keeping the PC and its screen awake (until it is switched off or Glassbar quits).
-    pub awake: bool,
-    /// Windows' dark mode for apps and the system (Personalize).
-    pub dark: bool,
-    /// The screens' mode for the project page (0 PC screen only … 3 second screen only).
-    pub display_mode: Option<u8>,
     /// The dock button that opened the control center's page in view (it alone shows as on).
     pub page_spot: Option<Spot>,
 }
@@ -1330,10 +1310,6 @@ impl App {
             crate::controls::refresh(self.main.0 as isize);
             self.controls = crate::controls::snapshot();
             self.status_tick();
-            self.mic = if self.qa { Some(self.mic.unwrap_or(false)) } else { status::mic_muted() };
-            if !self.qa {
-                self.dark = crate::platform::dark_mode();
-            }
             // The output in use, named under the volume.
             self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
         }
@@ -1462,34 +1438,6 @@ impl App {
             tile::MORE_TASKBAR => {
                 self.hide_popup();
                 status::open("ms-settings:taskbar");
-            }
-            tile::MIC => {
-                if let Some(m) = self.mic {
-                    crate::log(&format!("action mic {}", if m { "on" } else { "muted" }));
-                    self.mic = if self.qa { Some(!m) } else { status::set_mic_muted(!m) };
-                }
-            }
-            tile::AWAKE => {
-                self.awake = !self.awake;
-                crate::log(&format!("action awake {}", if self.awake { "on" } else { "off" }));
-                if !self.qa {
-                    crate::platform::stay_awake(self.awake);
-                }
-            }
-            // A page of the control center: Win+P's panel belongs to Windows' taskbar and shows
-            // out of place without it.
-            tile::PROJECT => {
-                if !self.qa {
-                    self.display_mode = crate::platform::display_mode();
-                }
-                self.go_page(PopupKind::Project);
-            }
-            tile::DARK => {
-                self.dark = !self.dark;
-                crate::log(&format!("action dark {}", if self.dark { "on" } else { "off" }));
-                if !self.qa {
-                    crate::platform::set_dark_mode(self.dark);
-                }
             }
             tile::BLUETOOTH_SETTINGS => {
                 self.hide_popup();
@@ -1760,15 +1708,6 @@ impl App {
             (Some(PopupKind::Network), PopupSpot::Wired(n)) => self.network_wired(n),
             (Some(PopupKind::Network), PopupSpot::Wlan(n)) => self.network_wlan(n),
             (Some(PopupKind::Dock), PopupSpot::Setting(n)) => self.dock_setting(n),
-            (Some(PopupKind::Project), PopupSpot::Mode(n)) => {
-                let arg = ["/internal", "/clone", "/extend", "/external"][usize::from(n.min(3))];
-                crate::log(&format!("action project {arg}"));
-                self.display_mode = Some(n);
-                self.hide_popup();
-                if !self.qa {
-                    crate::platform::shell("DisplaySwitch.exe", Some(arg), false);
-                }
-            }
             (Some(PopupKind::Dock), PopupSpot::Engine(n)) => {
                 let url = WEB.get(n).map_or("", |(_, _, u)| *u);
                 crate::log(&format!("action web-search {}", WEB.get(n).map_or("off", |(_, name, _)| *name)));
@@ -2282,10 +2221,6 @@ impl App {
             Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
             Some(PopupKind::Power { back }) => json!({ "power": { "back": back, "rows": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Power(_))).count() } }),
             Some(PopupKind::Menu) => json!({ "menu": self.menu.iter().map(|m| m.text.clone()).collect::<Vec<_>>() }),
-            Some(PopupKind::Project) => json!({ "project": {
-                "modes": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Mode(_))).count(),
-                "current": self.display_mode,
-            } }),
             Some(PopupKind::Dock) => json!({ "dock": {
                 "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
                 "engines": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Engine(_))).count(),
@@ -2304,9 +2239,7 @@ impl App {
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
-            "mic": self.mic,
-            "awake": self.awake,
-            "dark": self.dark,
+            "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
             "items": items,
             "tray": tray,

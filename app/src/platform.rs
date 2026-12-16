@@ -91,61 +91,6 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
 }
 
-/// The screens' mode, as Win+P names it: 0 PC screen only, 1 duplicate, 2 extend, 3 second
-/// screen only. None when Windows does not say.
-pub fn display_mode() -> Option<u8> {
-    use windows::Win32::Devices::Display::*;
-    let (mut paths, mut modes) = (0u32, 0u32);
-    // SAFETY: sizes first, then buffers of those sizes; the topology is written into a local.
-    unsafe {
-        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes).is_err() {
-            return None;
-        }
-        let mut p = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
-        let mut m = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
-        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID(0);
-        if QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut paths, p.as_mut_ptr(), &mut modes, m.as_mut_ptr(), Some(&mut topology)).is_err() {
-            return None;
-        }
-        match topology {
-            DISPLAYCONFIG_TOPOLOGY_INTERNAL => Some(0),
-            DISPLAYCONFIG_TOPOLOGY_CLONE => Some(1),
-            DISPLAYCONFIG_TOPOLOGY_EXTEND => Some(2),
-            DISPLAYCONFIG_TOPOLOGY_EXTERNAL => Some(3),
-            _ => None,
-        }
-    }
-}
-
-/// Whether Windows shows apps in dark mode (Personalize, `AppsUseLightTheme` 0).
-pub fn dark_mode() -> bool {
-    use windows::Win32::System::Registry::*;
-    let (mut v, mut size) = (1u32, 4u32);
-    // SAFETY: reads a DWORD into a local of the given size.
-    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut size)) }.is_ok();
-    ok && v == 0
-}
-
-/// Turns dark mode on or off for apps and Windows, as Personalize > Colors does, and tells
-/// open programs (on a short thread: a hung window would hold the broadcast).
-pub fn set_dark_mode(on: bool) {
-    use windows::Win32::System::Registry::*;
-    let light: u32 = if on { 0 } else { 1 };
-    for name in [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")] {
-        // SAFETY: writes a DWORD from a local of the given size.
-        unsafe {
-            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), name, REG_DWORD.0, Some((&light as *const u32).cast()), 4);
-        }
-    }
-    std::thread::spawn(|| {
-        let what = w!("ImmersiveColorSet");
-        // SAFETY: the string is a static wide string; the result is not needed.
-        unsafe {
-            let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.as_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None);
-        }
-    });
-}
-
 /// Runs a program as administrator with no window (Windows' consent prompt shows first) and
 /// waits for it, at most 30 s. True when it ran and finished with exit code 0. Called on a
 /// worker thread: it waits.
@@ -173,17 +118,6 @@ pub fn run_admin_hidden(exe: &str, args: &str) -> bool {
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
         let _ = CloseHandle(info.hProcess);
         code == 0
-    }
-}
-
-/// Keeps the PC and its screens awake (`on`) or lets them sleep again as set in Windows. It
-/// holds for the UI thread, so it ends when Glassbar quits.
-pub fn stay_awake(on: bool) {
-    use windows::Win32::System::Power::{ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState};
-    let flags = if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED } else { ES_CONTINUOUS };
-    // SAFETY: a plain power request for this thread.
-    unsafe {
-        SetThreadExecutionState(flags);
     }
 }
 
