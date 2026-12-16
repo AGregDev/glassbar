@@ -197,7 +197,10 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
                     let mut pid = 0u32;
                     // SAFETY: writes the owner's process ID into a local.
                     unsafe { GetWindowThreadProcessId(HWND(n.owner as usize as *mut _), Some(&mut pid)) };
+                    // A program run as administrator hides its path: its file name still finds
+                    // its setting.
                     let exe = crate::tasks::exe_of(pid);
+                    let exe = if exe.is_empty() { crate::platform::file_name_of(pid) } else { exe };
                     let promoted = promoted(&exe);
                     t.icons.push(Icon { owner: n.owner as isize, uid: n.uid, guid: n.guid, callback: 0, version: 0, tip: String::new(), hicon: 0, picture: 0, hidden: false, show_tip: true, pid, exe, promoted });
                     Some(t.icons.len() - 1)
@@ -291,7 +294,9 @@ fn promoted(exe: &str) -> bool {
             let p = crate::apps::path_of_app_id(&p).unwrap_or_else(|| p.to_lowercase());
             // A program can have several entries (one per icon it ever showed): any one shown
             // shows it.
-            if got && p == exe {
+            // `exe` is a bare file name when the program runs as administrator.
+            let same = p == exe || (!exe.contains('\\') && p.rsplit('\\').next() == Some(exe));
+            if got && same {
                 let (mut v, mut vs) = (0u32, 4u32);
                 if RegQueryValueExW(key, w!("IsPromoted"), None, None, Some((&mut v as *mut u32).cast()), Some(&mut vs)).is_ok() && v != 0 {
                     answer = true;

@@ -93,7 +93,7 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
-$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; Mic = 17; Awake = 18; Project = 19; Cast = 20; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
+$Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; Mic = 17; Awake = 18; Project = 19; Dark = 20; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
 $PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29; DockSettings = 30 }
@@ -324,17 +324,28 @@ if ($ti -ge 0) {
 } else {
   Main-Post $M.Click $Spot.Chevron $Press.Left 500
   $s = State
-  Check 'T2 hidden tray icons are behind the arrow' ($s.popup.overflow -ge 1)
+  Check 'T3 hidden tray icons are behind the arrow' ($s.popup.overflow -ge 1)
   Shot $script:popup 'overflow'
   Main-Post $M.Click $Spot.Chevron $Press.Left 300
 }
 
 # ---------------------------------------------------------------- status and system buttons
-Mark; Main-Post $M.Click $Spot.Net $Press.Left 600
+Mark; Main-Post $M.Click $Spot.Battery $Press.Left 600
 $s = State
 $cc = $s.popup.control
-Check 'B1 network, volume and battery open the control center' ($cc -and $cc.network -eq 'Home' -and @($cc.tiles).Count -ge 8) "tiles $(@($cc.tiles) -join ',')"
+Check 'B1 the battery opens the control center' ($cc -and $cc.network -eq 'Home' -and @($cc.tiles).Count -ge 8) "tiles $(@($cc.tiles) -join ',')"
 Shot $script:popup 'control'
+# The network and speaker icons open their own pages.
+Main-Post $M.Click $Spot.Battery $Press.Left 400
+Main-Post $M.Click $Spot.Net $Press.Left 600
+$s = State
+Check 'B7 the network icon opens the network page' ($null -ne $s.popup.network) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
+Main-Post $M.Click $Spot.Net $Press.Left 400
+Main-Post $M.Click $Spot.Volume $Press.Left 600
+$s = State
+Check 'B8 the speaker icon opens the sound page' ($null -ne $s.popup.sound) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
+Main-Post $M.Click $Spot.Volume $Press.Left 400
+Main-Post $M.Click $Spot.Battery $Press.Left 600
 Mark; Main-Post $M.Popup $Tile.Bluetooth $PopupAs.Tile 400
 $s = State
 Check 'C4 the Bluetooth tile switches the radio' ((Logged 'action radio Bluetooth on') -and $s.popup.control.bluetooth -eq $true)
@@ -386,11 +397,11 @@ Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
 # The small tiles.
 Mark; Main-Post $M.Popup $Tile.Mic $PopupAs.Tile 300
 $s = State
-Check 'Q1 the microphone tile mutes the microphone' ((Logged 'action mic muted') -and $s.mic -eq $true)
+Check 'U1 the microphone tile mutes the microphone' ((Logged 'action mic muted') -and $s.mic -eq $true)
 Main-Post $M.Popup $Tile.Mic $PopupAs.Tile 300
 Mark; Main-Post $M.Popup $Tile.Awake $PopupAs.Tile 300
 $s = State
-Check 'Q2 stay awake' ((Logged 'action awake on') -and $s.awake -eq $true)
+Check 'U2 stay awake' ((Logged 'action awake on') -and $s.awake -eq $true)
 Main-Post $M.Popup $Tile.Awake $PopupAs.Tile 300
 # The dock page, behind the footer's small button.
 Main-Post $M.Popup $Tile.Dock $PopupAs.Tile 400
@@ -409,12 +420,18 @@ Main-Post $M.Popup 0 $PopupAs.Engine 300
 # Always show rebuilds the docks (WM_SCREENS): the dock's window is a new one now.
 $script:bar = [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value)
 Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300
-Mark; Main-Post $M.Popup $Tile.Cast $PopupAs.Tile 300
-Check 'Q3 Cast opens Windows'' cast panel (Win+K)' (Logged 'action keys \[91, 75\]')
-Main-Post $M.Click $Spot.Net $Press.Left 600
-Mark; Main-Post $M.Popup $Tile.Project $PopupAs.Tile 300
-Check 'Q4 Project opens Windows'' display switcher (Win+P)' (Logged 'action keys \[91, 80\]')
-Main-Post $M.Click $Spot.Net $Press.Left 600
+Mark; Main-Post $M.Popup $Tile.Dark $PopupAs.Tile 300
+$s = State
+Check 'U3 the dark mode tile switches dark mode' ((Logged 'action dark on') -and $s.dark -eq $true)
+Main-Post $M.Popup $Tile.Dark $PopupAs.Tile 300
+# Project: Glassbar's menu of the display modes (Win+P's panel needs Windows' taskbar).
+Mark; Main-Post $M.Popup $Tile.Project $PopupAs.Tile 400
+$s = State
+Check 'U4 Project shows a menu of the four display modes' (@($s.popup.menu).Count -eq 4 -and -not (Logged 'action keys')) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
+Shot $script:popup 'project'
+Mark; Main-Post $M.Popup 2 $PopupAs.Menu 300
+Check 'U5 a display mode runs DisplaySwitch' (Logged 'action project /extend')
+Main-Post $M.Click $Spot.Battery $Press.Left 600
 Main-Post $M.Popup $Tile.Power $PopupAs.Tile 300
 $s = State
 Check 'C19 power opens a page of five' ($s.popup.power.back -eq $true -and $s.popup.power.rows -eq 5) "$($s.popup.power | ConvertTo-Json -Compress)"
@@ -422,11 +439,11 @@ Shot $script:popup 'power'
 Mark; Main-Post $M.Popup 2 $PopupAs.Power 300
 $s = State
 Check 'C20 a power row does it and everything goes away' ((Logged 'action power Sleep') -and $null -eq $s.popup)
-Main-Post $M.Click $Spot.Net $Press.Left 400
-Mark; Main-Post $M.Click $Spot.Net $Press.Left 400
+Main-Post $M.Click $Spot.Battery $Press.Left 400
+Mark; Main-Post $M.Click $Spot.Battery $Press.Left 400
 $s = State
 Check 'C9 a second click closes the control center' ($null -eq $s.popup)
-Main-Post $M.Click $Spot.Net $Press.Left 400
+Main-Post $M.Click $Spot.Battery $Press.Left 400
 Main-Post $M.Win 0 0 400
 $s = State
 Check 'C18 Start with the control center open closes it, without opening the search' ($null -eq $s.popup -and -not $s.launcher.open)

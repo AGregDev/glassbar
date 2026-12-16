@@ -91,6 +91,35 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
 }
 
+/// Whether Windows shows apps in dark mode (Personalize, `AppsUseLightTheme` 0).
+pub fn dark_mode() -> bool {
+    use windows::Win32::System::Registry::*;
+    let (mut v, mut size) = (1u32, 4u32);
+    // SAFETY: reads a DWORD into a local of the given size.
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), w!("AppsUseLightTheme"), RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut size)) }.is_ok();
+    ok && v == 0
+}
+
+/// Turns dark mode on or off for apps and Windows, as Personalize > Colors does, and tells
+/// open programs (on a short thread: a hung window would hold the broadcast).
+pub fn set_dark_mode(on: bool) {
+    use windows::Win32::System::Registry::*;
+    let light: u32 = if on { 0 } else { 1 };
+    for name in [w!("AppsUseLightTheme"), w!("SystemUsesLightTheme")] {
+        // SAFETY: writes a DWORD from a local of the given size.
+        unsafe {
+            let _ = RegSetKeyValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), name, REG_DWORD.0, Some((&light as *const u32).cast()), 4);
+        }
+    }
+    std::thread::spawn(|| {
+        let what = w!("ImmersiveColorSet");
+        // SAFETY: the string is a static wide string; the result is not needed.
+        unsafe {
+            let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(what.as_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None);
+        }
+    });
+}
+
 /// Runs a program as administrator with no window (Windows' consent prompt shows first) and
 /// waits for it, at most 30 s. True when it ran and finished with exit code 0. Called on a
 /// worker thread: it waits.
@@ -262,6 +291,32 @@ pub fn trim_working_set() {
     // SAFETY: plain call on our own process.
     unsafe {
         let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+/// A process's file name ("remotemouse.exe", lower case), also for one run as administrator,
+/// whose full path a limited query cannot read. Empty when it is gone.
+pub fn file_name_of(pid: u32) -> String {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    // SAFETY: a process snapshot read into a local entry, closed before returning.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return String::new() };
+        let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut name = String::new();
+        if Process32FirstW(snap, &mut e).is_ok() {
+            loop {
+                if e.th32ProcessID == pid {
+                    let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+                    name = String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase();
+                    break;
+                }
+                if Process32NextW(snap, &mut e).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+        name
     }
 }
 

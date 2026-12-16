@@ -779,6 +779,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 EXPLORER.with(|c| c.set(now_tray));
                 log("explorer restarted");
                 taskbar::hide(&app.data);
+                hide_taskbar_later(app.main.0 as isize);
                 tray::explorer_restarted();
                 tray::announce();
                 make_bars(app);
@@ -1422,6 +1423,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
 
+/// Explorer applies the auto-hide change a moment after `taskbar::hide`, and a guard that is
+/// still giving the taskbar back (a restart) can show it too, before our event hook is in
+/// place: look again after 0.3, 1 and 3 s (`WM_TASKBAR_SHOWN` hides only what is visible).
+fn hide_taskbar_later(main: isize) {
+    std::thread::spawn(move || {
+        for ms in [300, 700, 2000] {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            post(main, WM_TASKBAR_SHOWN, 0);
+        }
+    });
+}
+
 // ---------- Windows events ----------
 
 unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
@@ -1759,6 +1772,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         sofa_windows: Vec::new(),
         mic: None,
         awake: false,
+        dark: false,
     };
     if qa {
         // A made-up track: a QA run never controls the real players.
@@ -1789,6 +1803,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     let mut winkey_thread = None;
     if !qa {
         taskbar::hide(&app.data);
+        hide_taskbar_later(main.0 as isize);
         EXPLORER.with(|e| e.set(tray::explorer_tray()));
         // The guard gives the taskbar back if this process ends without doing so.
         use std::os::windows::process::CommandExt;

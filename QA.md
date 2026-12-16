@@ -10,7 +10,8 @@ A release passes all of these:
    and now playing (C4–C12), the sound page with outputs and each app's volume (C13–C17), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
-   small tiles (Q1–Q4), the dock page (O1–O3), glass menus (M5, C21–C22),
+   small tiles (U1–U5), the network and speaker icons' pages (B7–B8), the dock page (O1–O3),
+   glass menus (M5, C21–C22),
    the launcher (L), settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
@@ -25,12 +26,28 @@ A release passes all of these:
 
 ## Results
 
+### 0.3.1, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored), new: a packaged app's pin takes its
+  package's windows.
+- `qa\qa.ps1`: 95 of 95 passed, none skipped (also inside `qa\media.ps1`). Private memory
+  57 MB, idle CPU 0.00 %, 16 threads, X1 unchanged. New: B7–B8 (the network icon opens the
+  network page, the speaker the sound page), U3 (dark mode), U4–U5 (Project's own menu runs
+  DisplaySwitch). Duplicate check names fixed: the small tiles are U1–U5, the overflow T3.
+- `qa\desktop.ps1` on the installed 0.3.1: 11 of 11. It had failed K8 (and once K1, K3): the
+  script took the guard, still alive for a moment after the kill, for a running Glassbar and
+  started none; it now looks for the dock's window. Glassbar also looks at the taskbar again
+  0.3, 1 and 3 s after hiding it, for Explorer showing it late.
+- Not covered by QA: Remote Mouse (run as administrator) behind the arrow and one Claude
+  button for its pin and window; both follow from the code and the new test, to be confirmed
+  on this PC.
+
 ### 0.3.0, 2026-12-17
 
 - Clippy: 0 warnings. `cargo test`: 32 passed (2 ignored: `glass_sample`, `reads_this_pc`).
 - `qa\qa.ps1`: 92 of 92 passed, none skipped. Private memory 57.1 MB, idle CPU 0.00 %,
   16 threads, X1 unchanged. New: N1–N4 (network page), Q1–Q4 (microphone, stay awake, cast,
-  project), O1–O3 (dock page), M5, C21–C22 (glass menus, Always show the dock, Dock settings).
+  project; U1–U4 since 0.3.1), O1–O3 (dock page), M5, C21–C22 (glass menus, Always show the dock, Dock settings).
 - A UI/UX review by a separate agent on the QA screenshots: nine findings (a duplicated icon,
   the wired row taking a click anywhere, mic tile wording and state, overflow settings button,
   spacing) fixed, then re-checked.

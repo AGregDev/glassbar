@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "cast", "dock", "quit", "file"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "moon", "copy", "columns", "dock", "quit", "file"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -223,7 +223,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Launcher => app.launcher.open,
             Spot::Chevron => app.popup.kind == Some(PopupKind::Overflow),
             Spot::Clock => matches!(app.popup.kind, Some(PopupKind::Calendar { .. })),
-            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => matches!(app.popup.kind, Some(PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })),
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => app.popup.kind.as_ref().is_some_and(PopupKind::page),
             _ => false,
         };
         let hovered = app.hover == Some((i, *spot));
@@ -576,11 +576,11 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
             (n * card + 8.0 * s, size::THUMB_H * s + 50.0 * s)
         }
         PopupKind::Overflow => {
-            // The hidden icons, then under a line a button for Windows' setting of which show.
+            // The hidden icons, five to a row.
             let n = app.tray.iter().filter(|t| !t.promoted).count().max(1);
-            let cols = n.clamp(3, 5) as f32;
+            let cols = n.min(5) as f32;
             let rows = n.div_ceil(5) as f32;
-            (cols * 36.0 * s + 16.0 * s, rows * 36.0 * s + 16.0 * s + 1.0 + 36.0 * s + 8.0 * s)
+            (cols * 36.0 * s + 16.0 * s, rows * 36.0 * s + 16.0 * s)
         }
         PopupKind::Network => crate::panels::network_size(app, s),
         PopupKind::Dock => crate::panels::dock_size(s),
@@ -655,14 +655,6 @@ pub fn draw_popup(app: &mut App) {
                 app.gfx.raw(key, centered(r, 16.0 * s), 1.0);
                 hits.push((PopupSpot::Tray(n), r));
             }
-            let line_y = h - 36.0 * s - 8.0 * s - 1.0;
-            app.gfx.fill(Rect::new(8.0 * s, line_y, w - 16.0 * s, 1.0), LINE, 0.0);
-            let r = Rect::new((w - 36.0 * s) / 2.0, line_y + 1.0 + 4.0 * s, 36.0 * s, 36.0 * s);
-            if app.popup.hover == Some(PopupSpot::Tile(crate::ui::tile::MORE_TASKBAR)) {
-                app.gfx.fill(r.inset(2.0 * s), HOVER, 6.0 * s);
-            }
-            draw_icon(app, "settings", centered(r, 16.0 * s), DIM, s);
-            hits.push((PopupSpot::Tile(crate::ui::tile::MORE_TASKBAR), r));
         }
         PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
         PopupKind::Dock => crate::panels::draw_dock(app, w, s, &mut hits),

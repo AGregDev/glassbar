@@ -220,7 +220,7 @@ pub mod tile {
     /// Win+P: Windows' display switcher.
     pub const PROJECT: u8 = 19;
     /// Win+K: Windows' cast panel.
-    pub const CAST: u8 = 20;
+    pub const DARK: u8 = 20;
     /// The network page's link to Settings' network page.
     pub const MORE_NETWORK: u8 = 21;
     /// The dock page's link to Settings' taskbar page.
@@ -362,6 +362,11 @@ pub mod cmd {
     pub const QUIT: u32 = 29;
     /// The dock page of the control center.
     pub const DOCK_SETTINGS: u32 = 30;
+    /// Project: `DisplaySwitch.exe` with /internal, /clone, /extend, /external.
+    pub const PC_ONLY: u32 = 31;
+    pub const DUPLICATE: u32 = 32;
+    pub const EXTEND: u32 = 33;
+    pub const SECOND_ONLY: u32 = 34;
     pub const RECENT: u32 = 1000;
 }
 
@@ -451,6 +456,8 @@ pub struct App {
     pub mic: Option<bool>,
     /// Keeping the PC and its screen awake (until it is switched off or Glassbar quits).
     pub awake: bool,
+    /// Windows' dark mode for apps and the system (Personalize).
+    pub dark: bool,
 }
 
 pub fn now() -> f64 {
@@ -868,8 +875,15 @@ impl App {
                 }
             }
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => {
-                if press != Press::Right && !matches!(was, Some(PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true })) {
+                if press != Press::Right && !matches!(was, Some(k) if k.page()) {
                     self.open_panel(bar, PopupKind::Control, spot);
+                    // Each icon opens its own page (Back leads to the rest of the control
+                    // center): the network to its adapters and networks, the speaker to sound.
+                    match spot {
+                        Spot::Net if self.controls.wifi.is_some() || !self.controls.wired.is_empty() => self.go_page(PopupKind::Network),
+                        Spot::Volume => self.sound_page(true),
+                        _ => {}
+                    }
                 }
             }
             Spot::Clock => {
@@ -1134,6 +1148,18 @@ impl App {
         self.menu.clear();
         crate::log(&format!("command {c} on {on:?}"));
         match (on, c) {
+            (_, cmd::PC_ONLY | cmd::DUPLICATE | cmd::EXTEND | cmd::SECOND_ONLY) => {
+                let mode = match c {
+                    cmd::PC_ONLY => "/internal",
+                    cmd::DUPLICATE => "/clone",
+                    cmd::EXTEND => "/extend",
+                    _ => "/external",
+                };
+                crate::log(&format!("action project {mode}"));
+                if !self.qa {
+                    crate::platform::shell("DisplaySwitch.exe", Some(mode), false);
+                }
+            }
             (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
             (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
             (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
@@ -1290,6 +1316,9 @@ impl App {
             self.controls = crate::controls::snapshot();
             self.status_tick();
             self.mic = if self.qa { Some(self.mic.unwrap_or(false)) } else { status::mic_muted() };
+            if !self.qa {
+                self.dark = crate::platform::dark_mode();
+            }
             // The output in use, named under the volume.
             self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
         }
@@ -1433,14 +1462,24 @@ impl App {
                 }
             }
             tile::PROJECT => {
-                self.hide_popup();
-                // Win+P: Windows' own display switcher.
-                self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x50)]);
+                // Glassbar's own menu over the tile: Win+P's panel belongs to Windows' taskbar
+                // and shows out of place without it.
+                let r = self.popup.hits.iter().find(|(s, _)| *s == PopupSpot::Tile(tile::PROJECT)).map_or(Rect::default(), |(_, r)| *r);
+                let (x, y, s) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + r.y as i32, self.popup.scale);
+                let m = vec![
+                    with_icon(cmd::PC_ONLY, "PC screen only", "monitor"),
+                    with_icon(cmd::DUPLICATE, "Duplicate", "copy"),
+                    with_icon(cmd::EXTEND, "Extend", "columns"),
+                    with_icon(cmd::SECOND_ONLY, "Second screen only", "tv"),
+                ];
+                self.open_menu(x, y, true, s, m, MenuOn::Bar);
             }
-            tile::CAST => {
-                self.hide_popup();
-                // Win+K: Windows' own cast panel.
-                self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x4B)]);
+            tile::DARK => {
+                self.dark = !self.dark;
+                crate::log(&format!("action dark {}", if self.dark { "on" } else { "off" }));
+                if !self.qa {
+                    crate::platform::set_dark_mode(self.dark);
+                }
             }
             tile::BLUETOOTH_SETTINGS => {
                 self.hide_popup();
@@ -2234,6 +2273,7 @@ impl App {
         json!({
             "mic": self.mic,
             "awake": self.awake,
+            "dark": self.dark,
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
