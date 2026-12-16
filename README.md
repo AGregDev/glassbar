@@ -38,7 +38,7 @@ power and search in one row that stays out of sight until you reach for it.
     <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, dark mode, project (PC screen only, duplicate, extend, second screen), volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
+    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, dark mode, project (a page of the display modes), volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
     <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
   </tr>
   <tr>

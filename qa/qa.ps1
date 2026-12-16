@@ -91,10 +91,10 @@ function Fingerprint {
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
-$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Tray = 2000 }
+$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; WifiSettings = 6; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; Mic = 17; Awake = 18; Project = 19; Dark = 20; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13; Mode = 14 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29; DockSettings = 30 }
 
@@ -330,22 +330,27 @@ if ($ti -ge 0) {
 }
 
 # ---------------------------------------------------------------- status and system buttons
-Mark; Main-Post $M.Click $Spot.Battery $Press.Left 600
+Mark; Main-Post $M.Click $Spot.Control $Press.Left 600
 $s = State
 $cc = $s.popup.control
-Check 'B1 the battery opens the control center' ($cc -and $cc.network -eq 'Home' -and @($cc.tiles).Count -ge 8) "tiles $(@($cc.tiles) -join ',')"
+Check 'B1 the quick settings button opens the control center' ($cc -and $cc.network -eq 'Home' -and @($cc.tiles).Count -ge 8) "tiles $(@($cc.tiles) -join ',')"
 Shot $script:popup 'control'
-# The network and speaker icons open their own pages.
-Main-Post $M.Click $Spot.Battery $Press.Left 400
+# The network and speaker icons open their own pages; from one page another button turns to its
+# page in one click, and only that button shows as on.
+Main-Post $M.Click $Spot.Control $Press.Left 400
 Main-Post $M.Click $Spot.Net $Press.Left 600
 $s = State
-Check 'B7 the network icon opens the network page' ($null -ne $s.popup.network) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
-Main-Post $M.Click $Spot.Net $Press.Left 400
+Check 'B7 the network icon opens the network page' ($null -ne $s.popup.network -and $s.pageSpot -eq $Spot.Net) "$($s.popup | ConvertTo-Json -Compress -Depth 3) on $($s.pageSpot)"
 Main-Post $M.Click $Spot.Volume $Press.Left 600
 $s = State
-Check 'B8 the speaker icon opens the sound page' ($null -ne $s.popup.sound) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
-Main-Post $M.Click $Spot.Volume $Press.Left 400
-Main-Post $M.Click $Spot.Battery $Press.Left 600
+Check 'B8 from the network page, one click on the speaker turns to the sound page' ($null -ne $s.popup.sound -and $s.pageSpot -eq $Spot.Volume) "$($s.popup | ConvertTo-Json -Compress -Depth 3) on $($s.pageSpot)"
+Main-Post $M.Click $Spot.Control $Press.Left 600
+$s = State
+Check 'B9 the quick settings button turns it to the quick settings, no Back needed' ($null -ne $s.popup.control -and $s.pageSpot -eq $Spot.Control) "$($s.popup.Keys) on $($s.pageSpot)"
+Main-Post $M.Click $Spot.Control $Press.Left 400
+$s = State
+Check 'B10 a second click on the same button closes it' ($null -eq $s.popup)
+Main-Post $M.Click $Spot.Control $Press.Left 600
 Mark; Main-Post $M.Popup $Tile.Bluetooth $PopupAs.Tile 400
 $s = State
 Check 'C4 the Bluetooth tile switches the radio' ((Logged 'action radio Bluetooth on') -and $s.popup.control.bluetooth -eq $true)
@@ -427,11 +432,11 @@ Main-Post $M.Popup $Tile.Dark $PopupAs.Tile 300
 # Project: Glassbar's menu of the display modes (Win+P's panel needs Windows' taskbar).
 Mark; Main-Post $M.Popup $Tile.Project $PopupAs.Tile 400
 $s = State
-Check 'U4 Project shows a menu of the four display modes' (@($s.popup.menu).Count -eq 4 -and -not (Logged 'action keys')) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
+Check 'U4 Project opens a page of the four display modes in the control center' ($s.popup.project.modes -eq 4 -and -not (Logged 'action keys')) "$($s.popup | ConvertTo-Json -Compress -Depth 3)"
 Shot $script:popup 'project'
-Mark; Main-Post $M.Popup 2 $PopupAs.Menu 300
+Mark; Main-Post $M.Popup 2 $PopupAs.Mode 300
 Check 'U5 a display mode runs DisplaySwitch' (Logged 'action project /extend')
-Main-Post $M.Click $Spot.Battery $Press.Left 600
+Main-Post $M.Click $Spot.Control $Press.Left 600
 Main-Post $M.Popup $Tile.Power $PopupAs.Tile 300
 $s = State
 Check 'C19 power opens a page of five' ($s.popup.power.back -eq $true -and $s.popup.power.rows -eq 5) "$($s.popup.power | ConvertTo-Json -Compress)"
@@ -439,11 +444,11 @@ Shot $script:popup 'power'
 Mark; Main-Post $M.Popup 2 $PopupAs.Power 300
 $s = State
 Check 'C20 a power row does it and everything goes away' ((Logged 'action power Sleep') -and $null -eq $s.popup)
-Main-Post $M.Click $Spot.Battery $Press.Left 400
-Mark; Main-Post $M.Click $Spot.Battery $Press.Left 400
+Main-Post $M.Click $Spot.Control $Press.Left 400
+Mark; Main-Post $M.Click $Spot.Control $Press.Left 400
 $s = State
 Check 'C9 a second click closes the control center' ($null -eq $s.popup)
-Main-Post $M.Click $Spot.Battery $Press.Left 400
+Main-Post $M.Click $Spot.Control $Press.Left 400
 Main-Post $M.Win 0 0 400
 $s = State
 Check 'C18 Start with the control center open closes it, without opening the search' ($null -eq $s.popup -and -not $s.launcher.open)
@@ -537,6 +542,10 @@ $s = State
 Check 'L12 Esc closes the launcher; the pinned app is on the dock' (-not $s.launcher.open -and @($s.items | Where-Object { $_.pinned -and $_.name -match 'Notepad' }).Count -eq 1)
 
 # ---------------------------------------------------------------- settings
+# A right click on Task View is the dock's menu alone, not Task View too.
+Mark; Main-Post $M.Click $Spot.TaskView $Press.Right
+$s = State
+Check 'M6 a right click on Task View shows only the dock''s menu' ((@($s.menu).Count -ge 3) -and -not (Logged 'action keys')) "$(@($s.menu).Count) rows"
 Main-Post $M.Click $Spot.Clock $Press.Right
 $s = State
 $texts = @($s.menu | ForEach-Object { $_.text })

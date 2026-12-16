@@ -459,6 +459,37 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
 const DOCK_SWITCHES: [(u8, &str); 3] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, "Start with Windows")];
 const ENGINES: [&str; 4] = ["Bing", "Google", "DuckDuckGo", "Off"];
 
+const PROJECT_MODES: [(&str, &str); 4] = [("PC screen only", "monitor"), ("Duplicate", "copy"), ("Extend", "columns"), ("Second screen only", "tv")];
+
+pub fn project_size(s: f32) -> (f32, f32) {
+    (CONTROL_W * s, (8.0 + HEAD_H + PROJECT_MODES.len() as f32 * OUT_H + 8.0) * s)
+}
+
+/// The project page: the four display modes, the one in use checked.
+pub fn draw_project(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
+    let hover = app.popup.hover;
+    let p = PAD * s;
+    let mut y = draw_head(app, "Project", w, s, hits);
+    for (n, (label, icon_name)) in PROJECT_MODES.iter().enumerate() {
+        let n = n as u8;
+        let current = app.display_mode == Some(n);
+        let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
+        if current {
+            app.gfx.fill(r, Color(1.0, 1.0, 1.0, 0.08), 10.0 * s);
+        }
+        if hover == Some(PopupSpot::Mode(n)) {
+            app.gfx.fill(r, HOVER, 10.0 * s);
+        }
+        draw_icon(app, icon_name, Rect::new(p, y + 10.0 * s, 20.0 * s, 20.0 * s), if current { TEXT } else { DIM }, s);
+        app.gfx.text(label, p + 32.0 * s, y + 11.0 * s, w - 2.0 * p - 60.0 * s, 13.0 * s, if current { 500 } else { 400 }, TEXT, Align::Left, 1, 0.0);
+        if current {
+            draw_icon(app, "check", Rect::new(w - p - 18.0 * s, y + 11.0 * s, 18.0 * s, 18.0 * s), TEXT, s);
+        }
+        hits.push((PopupSpot::Mode(n), r));
+        y += OUT_H * s;
+    }
+}
+
 pub fn dock_size(s: f32) -> (f32, f32) {
     let h = 8.0 + HEAD_H + DOCK_SWITCHES.len() as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + LINK_H;
     (CONTROL_W * s, h * s)

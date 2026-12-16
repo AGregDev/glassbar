@@ -9,7 +9,7 @@ each screen. It does what the taskbar does, faster, and nothing else.
   previews on hover with a close button; jump-list recent files, Pin/Unpin, Run as
   administrator, Open file location and Close in the right-click menu; Win+1…9; middle click or
   Shift+click for a new window; drag to reorder; flashing buttons; the notification area with
-  hidden icons behind an arrow (the ones Windows hides, programs run as administrator included); network (opens the network page), volume (opens sound; wheel to change), battery, clock and date;
+  hidden icons behind an arrow (the ones Windows hides, programs run as administrator included); network (opens the network page), volume (opens sound; wheel to change), battery, a quick settings button (the control center), clock and date; one click moves between their pages;
   Task View; Show desktop (Win+D); Task Manager.
 - **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
   tools, sums, a command to run, or carry the search on in Windows' file search or the web.

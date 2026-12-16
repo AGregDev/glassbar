@@ -91,6 +91,32 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
 }
 
+/// The screens' mode, as Win+P names it: 0 PC screen only, 1 duplicate, 2 extend, 3 second
+/// screen only. None when Windows does not say.
+pub fn display_mode() -> Option<u8> {
+    use windows::Win32::Devices::Display::*;
+    let (mut paths, mut modes) = (0u32, 0u32);
+    // SAFETY: sizes first, then buffers of those sizes; the topology is written into a local.
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_DATABASE_CURRENT, &mut paths, &mut modes).is_err() {
+            return None;
+        }
+        let mut p = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+        let mut m = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+        let mut topology = DISPLAYCONFIG_TOPOLOGY_ID(0);
+        if QueryDisplayConfig(QDC_DATABASE_CURRENT, &mut paths, p.as_mut_ptr(), &mut modes, m.as_mut_ptr(), Some(&mut topology)).is_err() {
+            return None;
+        }
+        match topology {
+            DISPLAYCONFIG_TOPOLOGY_INTERNAL => Some(0),
+            DISPLAYCONFIG_TOPOLOGY_CLONE => Some(1),
+            DISPLAYCONFIG_TOPOLOGY_EXTEND => Some(2),
+            DISPLAYCONFIG_TOPOLOGY_EXTERNAL => Some(3),
+            _ => None,
+        }
+    }
+}
+
 /// Whether Windows shows apps in dark mode (Personalize, `AppsUseLightTheme` 0).
 pub fn dark_mode() -> bool {
     use windows::Win32::System::Registry::*;
