@@ -244,10 +244,21 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
     }
 }
 
+/// Reads Windows' setting of which icons show on the taskbar again (it may have been changed
+/// in Settings since each icon came).
+pub fn refresh_promoted() {
+    TRAY.with(|t| {
+        for i in &mut t.borrow_mut().icons {
+            i.promoted = promoted(&i.exe);
+        }
+    });
+}
+
 /// Whether Windows shows this program's icons on the taskbar rather than behind the overflow
 /// button: Settings, Personalization, Taskbar, "Other system tray icons"
-/// (`HKCU\Control Panel\NotifyIconSettings\*`, `IsPromoted`). Shown when Windows has no
-/// setting for it yet.
+/// (`HKCU\Control Panel\NotifyIconSettings\*`, `IsPromoted`). As in Windows 11, an icon is
+/// shown only when that setting is on: without one (a new program, or a setting never
+/// touched) it waits behind the arrow.
 fn promoted(exe: &str) -> bool {
     use windows::Win32::System::Registry::*;
     if exe.is_empty() {
@@ -257,9 +268,9 @@ fn promoted(exe: &str) -> bool {
     // SAFETY: registry reads into local buffers of the given sizes; every key opened is closed.
     unsafe {
         if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Control Panel\\NotifyIconSettings"), None, KEY_READ, &mut root).is_err() {
-            return true;
+            return false;
         }
-        let mut answer = true;
+        let mut answer = false;
         let mut i = 0u32;
         loop {
             let mut name = [0u16; 64];
@@ -278,11 +289,15 @@ fn promoted(exe: &str) -> bool {
             let n = path.iter().position(|&c| c == 0).unwrap_or(path.len());
             let p = String::from_utf16_lossy(&path[..n]);
             let p = crate::apps::path_of_app_id(&p).unwrap_or_else(|| p.to_lowercase());
+            // A program can have several entries (one per icon it ever showed): any one shown
+            // shows it.
             if got && p == exe {
-                let (mut v, mut vs) = (1u32, 4u32);
-                answer = RegQueryValueExW(key, w!("IsPromoted"), None, None, Some((&mut v as *mut u32).cast()), Some(&mut vs)).is_err() || v != 0;
-                let _ = RegCloseKey(key);
-                break;
+                let (mut v, mut vs) = (0u32, 4u32);
+                if RegQueryValueExW(key, w!("IsPromoted"), None, None, Some((&mut v as *mut u32).cast()), Some(&mut vs)).is_ok() && v != 0 {
+                    answer = true;
+                    let _ = RegCloseKey(key);
+                    break;
+                }
             }
             let _ = RegCloseKey(key);
         }

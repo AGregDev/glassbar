@@ -38,8 +38,12 @@ power and search in one row that stays out of sight until you reach for it.
     <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, volume, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
+    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, project, cast, volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
     <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/network.jpg" alt="The network page with wired and Wi-Fi"><br><b>Wired or Wi-Fi, from the dock.</b> Switch the cable's adapter on or off, turn Wi-Fi on, join a saved or open network, and see which connection is in use.</td>
+    <td><img src="docs/screenshots/menu.jpg" alt="A button's right-click menu"><br><b>Menus in the same glass.</b> Right-click a button for recent files, a new window, administrator, the file's folder, pinning and closing.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/previews.jpg" alt="Live window previews"><br><b>Live previews.</b> Hover a button to see its windows, switch to one or close it from there.</td>
@@ -59,16 +63,21 @@ power and search in one row that stays out of sight until you reach for it.
   new window; Ctrl+Shift+click runs it as administrator. Drag to reorder pins. Win+1…9 open
   the buttons in order. A window asking for attention turns its dot amber.
 - **Right-click menu.** Recent files, a new window, Run as administrator, Open file location,
-  Pin or Unpin, and Close.
-- **Notification area.** Programs' tray icons, with hidden ones behind an arrow, and network,
-  volume (scroll to change), battery, clock and date.
+  Pin or Unpin, and Close, in glass like the panels.
+- **Notification area.** Programs' tray icons, and network, volume (scroll to change), battery,
+  clock and date. Icons Windows keeps hidden (Settings, Taskbar, Other system tray icons) wait
+  behind the arrow, as on Windows' taskbar.
+- **Network without Settings.** The arrow on the network tile opens a page with the wired
+  adapters (a switch each; Windows asks for consent) and the Wi-Fi networks in reach: join a
+  saved or open one there, and see which connection is in use.
 - **Now playing.** While music or a video plays (Spotify, a browser, any player Windows knows),
   the dock shows its title with a play and pause button.
 - **One Start key for everything.** Win opens search. With a panel or menu open, Win puts
   everything away at once: the panel, the menu and the dock.
 - **Hides until you want it.** The dock slides away and comes back when the pointer touches the
   bottom of the screen under it, every time, after sleep and display changes too. Maximized
-  windows get the whole screen. Turn it off in the dock's right-click menu to keep it up.
+  windows get the whole screen. To keep it up, tick Always show the dock in its right-click
+  menu, or switch it on in the control center's dock page (the small sliders button).
 - **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
   at its thick edges. The pointer has weight: the top edge swells under it, lags, overshoots and
   settles, and pressing pushes it in. The launcher and panels are the same glass, a little

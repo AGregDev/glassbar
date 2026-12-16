@@ -120,6 +120,8 @@ Scene 'sound' @('sound')
 Scene 'power' @('power')
 Scene 'calendar' @('calendar')
 Scene 'previews' @('previews')
+Scene 'network' @('network')
+Scene 'menu' @('menu')
 Scene 'controller' @() 'dock-controller' -minWidth 1100
 
 # ---------------------------------------------------------------- the animation

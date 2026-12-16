@@ -9,17 +9,19 @@ each screen. It does what the taskbar does, faster, and nothing else.
   previews on hover with a close button; jump-list recent files, Pin/Unpin, Run as
   administrator, Open file location and Close in the right-click menu; Win+1…9; middle click or
   Shift+click for a new window; drag to reorder; flashing buttons; the notification area with
-  hidden icons behind an arrow; network, volume (wheel to change), battery, clock and date;
+  hidden icons behind an arrow (the ones Windows hides); network, volume (wheel to change), battery, clock and date;
   Task View; Show desktop (Win+D); Task Manager.
 - **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
   tools, sums, a command to run, or carry the search on in Windows' file search or the web.
   Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
 - **Its own control center and calendar.** Windows' Quick Settings and calendar flyouts look
-  broken with the taskbar hidden, so Glassbar has its own: Wi-Fi, Bluetooth, volume, brightness,
-  now playing, capture, Settings and power; the time, date and month. Everything deeper links to
-  Windows Settings.
+  broken with the taskbar hidden, so Glassbar has its own: Wi-Fi and wired networks (switch
+  between them and join a saved or open Wi-Fi network without Settings), Bluetooth, microphone
+  mute, stay awake, project and cast, volume and outputs, brightness, now playing, capture,
+  Settings and power; the time, date and month. Everything deeper links to Windows Settings.
 - **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
-  bottom under the dock, or the Windows key, brings it up.
+  bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up. A
+  full-screen game or video puts it away; Windows' own invisible overlays do not.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
   a rim of light, a colour fringe, smooth corners). The pointer weighs on it: the top edge swells
   under the pointer, follows it on a spring and is pushed in by a press. The launcher and panels
@@ -36,8 +38,9 @@ each screen. It does what the taskbar does, faster, and nothing else.
 ## On purpose, not in Glassbar
 
 - CPU, memory or uptime read-outs, phone links, widgets, weather, news.
-- Themes and a settings window. The few settings are in the dock's right-click menu: hide
-  automatically, all displays, start with Windows, web search engine.
+- Themes and a settings window. The few settings are on the control center's dock page (and
+  Always show the dock in the dock's right-click menu): always show, all displays, start with
+  Windows, web search engine.
 
 ## Not in 0.1 yet
 

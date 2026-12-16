@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "cast", "dock", "quit", "file"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -576,11 +576,15 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
             (n * card + 8.0 * s, size::THUMB_H * s + 50.0 * s)
         }
         PopupKind::Overflow => {
+            // The hidden icons, then under a line a button for Windows' setting of which show.
             let n = app.tray.iter().filter(|t| !t.promoted).count().max(1);
-            let cols = n.min(5) as f32;
+            let cols = n.clamp(3, 5) as f32;
             let rows = n.div_ceil(5) as f32;
-            (cols * 36.0 * s + 16.0 * s, rows * 36.0 * s + 16.0 * s)
+            (cols * 36.0 * s + 16.0 * s, rows * 36.0 * s + 16.0 * s + 1.0 + 36.0 * s + 8.0 * s)
         }
+        PopupKind::Network => crate::panels::network_size(app, s),
+        PopupKind::Dock => crate::panels::dock_size(s),
+        PopupKind::Menu => menu_size(app, s),
         PopupKind::Control => crate::panels::control_size(app, s),
         PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
         PopupKind::Sound => crate::panels::sound_size(app, s),
@@ -651,13 +655,99 @@ pub fn draw_popup(app: &mut App) {
                 app.gfx.raw(key, centered(r, 16.0 * s), 1.0);
                 hits.push((PopupSpot::Tray(n), r));
             }
+            let line_y = h - 36.0 * s - 8.0 * s - 1.0;
+            app.gfx.fill(Rect::new(8.0 * s, line_y, w - 16.0 * s, 1.0), LINE, 0.0);
+            let r = Rect::new((w - 36.0 * s) / 2.0, line_y + 1.0 + 4.0 * s, 36.0 * s, 36.0 * s);
+            if app.popup.hover == Some(PopupSpot::Tile(crate::ui::tile::MORE_TASKBAR)) {
+                app.gfx.fill(r.inset(2.0 * s), HOVER, 6.0 * s);
+            }
+            draw_icon(app, "settings", centered(r, 16.0 * s), DIM, s);
+            hits.push((PopupSpot::Tile(crate::ui::tile::MORE_TASKBAR), r));
         }
+        PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
+        PopupKind::Dock => crate::panels::draw_dock(app, w, s, &mut hits),
+        PopupKind::Menu => draw_menu(app, w, s, &mut hits),
         PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
         PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),
         PopupKind::Sound => crate::panels::draw_sound(app, w, s, &mut hits),
         PopupKind::Power { back } => crate::panels::draw_power(app, *back, w, s, &mut hits),
     }
     app.popup.hits = hits;
+}
+
+// ---------- Menus ----------
+
+const MENU_PAD: f32 = 6.0;
+const MENU_ROW: f32 = 34.0;
+const MENU_SEP: f32 = 9.0;
+const MENU_HEAD: f32 = 28.0;
+/// From a row's left edge to its text: the room for an icon or a check mark.
+const MENU_TEXT_X: f32 = 40.0;
+
+fn menu_row_h(l: &crate::ui::MenuLine) -> f32 {
+    match (l.cmd, l.text.is_empty()) {
+        (0, true) => MENU_SEP,
+        (0, false) => MENU_HEAD,
+        _ => MENU_ROW,
+    }
+}
+
+fn menu_size(app: &mut App, s: f32) -> (f32, f32) {
+    let lines = app.menu.clone();
+    let mut tw: f32 = 0.0;
+    let mut h = 2.0 * MENU_PAD;
+    for l in &lines {
+        h += menu_row_h(l);
+        if !l.text.is_empty() {
+            tw = tw.max(app.gfx.measure(&l.text, 13.0 * s, 400).0 / s);
+        }
+    }
+    let switch = if lines.iter().any(|l| l.toggle) { 44.0 } else { 0.0 };
+    let w = (MENU_PAD + MENU_TEXT_X + tw + 24.0 + switch + MENU_PAD).clamp(200.0, 400.0);
+    (w * s, h * s)
+}
+
+/// A menu: rows with an icon (or a check mark) and text, headings and separators.
+fn draw_menu(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
+    let lines = app.menu.clone();
+    let mut y = MENU_PAD * s;
+    let x = MENU_PAD * s;
+    let rw = w - 2.0 * MENU_PAD * s;
+    for (n, l) in lines.iter().enumerate() {
+        let h = menu_row_h(l) * s;
+        if l.cmd == 0 {
+            if l.text.is_empty() {
+                app.gfx.fill(Rect::new(x + 8.0 * s, y + h / 2.0, rw - 16.0 * s, 1.0), LINE, 0.0);
+            } else {
+                app.gfx.text(&l.text, x + 12.0 * s, y + 10.0 * s, rw - 24.0 * s, 11.5 * s, 500, DIM, Align::Left, 1, 0.0);
+            }
+            y += h;
+            continue;
+        }
+        let r = Rect::new(x, y, rw, h);
+        if app.popup.hover == Some(PopupSpot::Menu(n)) {
+            app.gfx.fill(r, HOVER, 7.0 * s);
+        }
+        let slot = Rect::new(x + 12.0 * s, y + (h - 16.0 * s) / 2.0, 16.0 * s, 16.0 * s);
+        let drawn = match &l.image {
+            Some(img) => app.gfx.image(img, slot, Fit::Contain, 0.0, 1.0).is_some(),
+            None => false,
+        };
+        if !drawn {
+            match (l.icon, l.checked && !l.toggle) {
+                (_, true) => draw_icon(app, "check", slot, TEXT, s),
+                (Some(name), false) => draw_icon(app, name, slot, DIM, s),
+                (None, false) => {}
+            }
+        }
+        let room = if l.toggle { 44.0 * s } else { 0.0 };
+        app.gfx.text(&l.text, x + MENU_TEXT_X * s, y + (h - 17.0 * s) / 2.0, rw - MENU_TEXT_X * s - 12.0 * s - room, 13.0 * s, 400, TEXT, Align::Left, 1, 0.0);
+        if l.toggle {
+            crate::panels::draw_switch(app, r.right() - 10.0 * s, y + h / 2.0, l.checked, false, s * 0.85);
+        }
+        hits.push((PopupSpot::Menu(n), r));
+        y += h;
+    }
 }
 
 /// Live previews of windows, drawn by DWM into the pop-up, each fitted into its place.

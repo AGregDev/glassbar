@@ -822,7 +822,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         let inside = |x: i32, y: i32, w: i32, h: i32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
                         let on_panel = inside(app.popup.x, app.popup.y, app.popup.w, app.popup.h);
                         let on_dock = app.bars.iter().any(|b| inside(b.x, b.y, b.w, b.h));
-                        if down && !PANEL_DOWN.get() && !on_panel && !on_dock && app.menu_on.is_none() {
+                        if down && !PANEL_DOWN.get() && !on_panel && !on_dock {
                             app.hide_popup();
                         }
                         PANEL_DOWN.set(down);
@@ -1057,6 +1057,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 6 => ui::PopupSpot::Output(w.0),
                 8 => ui::PopupSpot::Power(w.0),
                 7 => ui::PopupSpot::AppMute(w.0),
+                9 => ui::PopupSpot::Menu(w.0),
+                10 => ui::PopupSpot::Wired(w.0),
+                11 => ui::PopupSpot::Wlan(w.0),
+                12 => ui::PopupSpot::Setting(w.0 as u8),
+                13 => ui::PopupSpot::Engine(w.0),
                 _ => ui::PopupSpot::Window(w.0),
             };
             app.popup_click(spot, tray::Press::Left);
@@ -1246,6 +1251,9 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
             if let Some(c) = char::from_u32(w.0 as u32)
                 && !c.is_control()
             {
+                if app.popup.kind == Some(ui::PopupKind::Menu) {
+                    app.hide_popup();
+                }
                 app.type_text(c);
             }
             Some(LRESULT(0))
@@ -1352,8 +1360,11 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> 
             Some(LRESULT(0))
         }
         WM_RBUTTONUP => {
-            if let Some(s @ ui::PopupSpot::Tray(_)) = spot_at(app) {
-                app.popup_click(s, tray::Press::Right);
+            match spot_at(app) {
+                Some(s @ ui::PopupSpot::Tray(_)) => app.popup_click(s, tray::Press::Right),
+                // A menu's row takes either button, as Windows' menus do.
+                Some(s @ ui::PopupSpot::Menu(_)) => app.popup_click(s, tray::Press::Left),
+                _ => {}
             }
             Some(LRESULT(0))
         }
@@ -1402,16 +1413,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
     // Messages that came while Glassbar was busy (a call inside an action pumps messages, such
     // as a menu waiting for a pick): ours are held and posted once the action is done (posting
     // them again at once would go round the inner loop at full speed until it ends), everything
-    // else gets the default. The Windows key also ends a menu that is open, as Start would.
+    // else gets the default.
     if (0x8000..0xC000).contains(&msg) && APP.with(|a| a.try_borrow_mut().is_err()) {
-        let mut msg = msg;
-        if msg == winkey::WM_WINKEY && ui::IN_MENU.load(Ordering::Relaxed) {
-            // SAFETY: ends this thread's menu.
-            unsafe {
-                let _ = EndMenu();
-            }
-            msg = WM_PUT_AWAY;
-        }
         HELD.with(|h| h.borrow_mut().push((hwnd.0 as isize, msg, w.0, l.0)));
         return LRESULT(0);
     }
@@ -1754,6 +1757,8 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         mixer_at: std::time::Instant::now(),
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
+        mic: None,
+        awake: false,
     };
     if qa {
         // A made-up track: a QA run never controls the real players.
