@@ -1063,6 +1063,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 11 => ui::PopupSpot::Wlan(w.0),
                 12 => ui::PopupSpot::Setting(w.0 as u8),
                 13 => ui::PopupSpot::Engine(w.0),
+                14 => ui::PopupSpot::Mode(w.0 as u8),
                 _ => ui::PopupSpot::Window(w.0),
             };
             app.popup_click(spot, tray::Press::Left);
@@ -1773,6 +1774,8 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         mic: None,
         awake: false,
         dark: false,
+        display_mode: None,
+        page_spot: None,
     };
     if qa {
         // A made-up track: a QA run never controls the real players.

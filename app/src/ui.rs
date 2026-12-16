@@ -55,6 +55,8 @@ pub enum Spot {
     MediaPlay,
     /// Sofa, the couch home screen (when it is installed): opens it or brings it forward.
     Sofa,
+    /// The control center's own button (the network and speaker open their pages).
+    Control,
 }
 
 impl Spot {
@@ -72,6 +74,7 @@ impl Spot {
             Spot::Media => 1007,
             Spot::MediaPlay => 1008,
             Spot::Sofa => 1009,
+            Spot::Control => 1010,
             Spot::Tray(i) => 2000 + i,
         }
     }
@@ -88,6 +91,7 @@ impl Spot {
             1007 => Spot::Media,
             1008 => Spot::MediaPlay,
             1009 => Spot::Sofa,
+            1010 => Spot::Control,
             2000..=2999 => Spot::Tray(c - 2000),
             _ => return None,
         })
@@ -173,6 +177,8 @@ pub enum PopupSpot {
     Setting(u8),
     /// The dock page: a web search engine (`WEB`, then off).
     Engine(usize),
+    /// The project page: a display mode (`PROJECT_MODES`).
+    Mode(u8),
     Window(usize),
     Close(usize),
     Tray(usize),
@@ -261,6 +267,8 @@ pub enum PopupKind {
     Network,
     /// The control center's dock page: the dock's few settings.
     Dock,
+    /// The control center's project page: PC screen only, duplicate, extend, second screen.
+    Project,
     /// A menu (`App::menu`), drawn as glass like the panels.
     Menu,
 }
@@ -268,11 +276,11 @@ pub enum PopupKind {
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Project | PopupKind::Menu)
     }
     /// A page of the control center (it keeps its bottom edge when it changes size).
     pub fn page(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
+        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock | PopupKind::Project)
     }
 }
 
@@ -362,11 +370,7 @@ pub mod cmd {
     pub const QUIT: u32 = 29;
     /// The dock page of the control center.
     pub const DOCK_SETTINGS: u32 = 30;
-    /// Project: `DisplaySwitch.exe` with /internal, /clone, /extend, /external.
-    pub const PC_ONLY: u32 = 31;
-    pub const DUPLICATE: u32 = 32;
-    pub const EXTEND: u32 = 33;
-    pub const SECOND_ONLY: u32 = 34;
+
     pub const RECENT: u32 = 1000;
 }
 
@@ -458,6 +462,10 @@ pub struct App {
     pub awake: bool,
     /// Windows' dark mode for apps and the system (Personalize).
     pub dark: bool,
+    /// The screens' mode for the project page (0 PC screen only … 3 second screen only).
+    pub display_mode: Option<u8>,
+    /// The dock button that opened the control center's page in view (it alone shows as on).
+    pub page_spot: Option<Spot>,
 }
 
 pub fn now() -> f64 {
@@ -842,14 +850,31 @@ impl App {
     /// A click on the dock. `shift`, `ctrl`: the keys held.
     pub fn click(&mut self, bar: usize, spot: Spot, press: Press, middle: bool, shift: bool, ctrl: bool) {
         crate::log(&format!("click {:?} {:?}{}", spot, press, if middle { " middle" } else { "" }));
-        // A second click on what opened a panel closes it.
+        // A second click on what opened a panel closes it; another status button turns the
+        // open control center to its own page in place.
         let was = self.popup.kind.clone();
+        if press != Press::Right
+            && let Some(target) = self.page_of(spot)
+            && was.as_ref().is_some_and(PopupKind::page)
+            && was.as_ref() != Some(&target)
+        {
+            self.page_spot = Some(spot);
+            match target {
+                PopupKind::Sound => self.sound_page(true),
+                k => self.go_page(k),
+            }
+            self.dirty_bars();
+            return;
+        }
         self.hide_popup();
         match spot {
             Spot::Launcher => match press {
                 Press::Right => self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x58)]),
                 _ => self.toggle_launcher(Some(bar)),
             },
+            // A right click is the dock's menu alone.
+            Spot::TaskView if press == Press::Right => {}
+            Spot::Sofa if press == Press::Right => {}
             Spot::TaskView => self.press_keys(&[VK_LWIN, VK_TAB]),
             Spot::Sofa => {
                 // Sofa runs once: starting it again brings the running one forward.
@@ -874,14 +899,15 @@ impl App {
                     tray::click(icon, press, x, y);
                 }
             }
-            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => {
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media | Spot::Control => {
                 if press != Press::Right && !matches!(was, Some(k) if k.page()) {
+                    self.page_spot = Some(spot);
                     self.open_panel(bar, PopupKind::Control, spot);
-                    // Each icon opens its own page (Back leads to the rest of the control
-                    // center): the network to its adapters and networks, the speaker to sound.
-                    match spot {
-                        Spot::Net if self.controls.wifi.is_some() || !self.controls.wired.is_empty() => self.go_page(PopupKind::Network),
-                        Spot::Volume => self.sound_page(true),
+                    // The network and the speaker open their own pages; the control center's
+                    // button, the battery and what is playing open the quick settings.
+                    match self.page_of(spot) {
+                        Some(PopupKind::Network) => self.go_page(PopupKind::Network),
+                        Some(PopupKind::Sound) => self.sound_page(true),
                         _ => {}
                     }
                 }
@@ -1148,18 +1174,6 @@ impl App {
         self.menu.clear();
         crate::log(&format!("command {c} on {on:?}"));
         match (on, c) {
-            (_, cmd::PC_ONLY | cmd::DUPLICATE | cmd::EXTEND | cmd::SECOND_ONLY) => {
-                let mode = match c {
-                    cmd::PC_ONLY => "/internal",
-                    cmd::DUPLICATE => "/clone",
-                    cmd::EXTEND => "/extend",
-                    _ => "/external",
-                };
-                crate::log(&format!("action project {mode}"));
-                if !self.qa {
-                    crate::platform::shell("DisplaySwitch.exe", Some(mode), false);
-                }
-            }
             (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
             (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
             (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
@@ -1275,6 +1289,7 @@ impl App {
             Spot::Launcher => self.show_label(bar, spot, "Start".into()),
             Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
             Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
+            Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
             Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
             Spot::Tray(n) => {
                 let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
@@ -1461,18 +1476,13 @@ impl App {
                     crate::platform::stay_awake(self.awake);
                 }
             }
+            // A page of the control center: Win+P's panel belongs to Windows' taskbar and shows
+            // out of place without it.
             tile::PROJECT => {
-                // Glassbar's own menu over the tile: Win+P's panel belongs to Windows' taskbar
-                // and shows out of place without it.
-                let r = self.popup.hits.iter().find(|(s, _)| *s == PopupSpot::Tile(tile::PROJECT)).map_or(Rect::default(), |(_, r)| *r);
-                let (x, y, s) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + r.y as i32, self.popup.scale);
-                let m = vec![
-                    with_icon(cmd::PC_ONLY, "PC screen only", "monitor"),
-                    with_icon(cmd::DUPLICATE, "Duplicate", "copy"),
-                    with_icon(cmd::EXTEND, "Extend", "columns"),
-                    with_icon(cmd::SECOND_ONLY, "Second screen only", "tv"),
-                ];
-                self.open_menu(x, y, true, s, m, MenuOn::Bar);
+                if !self.qa {
+                    self.display_mode = crate::platform::display_mode();
+                }
+                self.go_page(PopupKind::Project);
             }
             tile::DARK => {
                 self.dark = !self.dark;
@@ -1531,6 +1541,16 @@ impl App {
 
     /// Turns the control center to one of its pages (the network page reads the networks
     /// again first). The panel keeps its bottom edge where it is.
+    /// The control center's page a dock button opens.
+    fn page_of(&self, spot: Spot) -> Option<PopupKind> {
+        match spot {
+            Spot::Net if self.controls.wifi.is_some() || !self.controls.wired.is_empty() => Some(PopupKind::Network),
+            Spot::Volume => Some(PopupKind::Sound),
+            Spot::Net | Spot::Battery | Spot::Media | Spot::Control => Some(PopupKind::Control),
+            _ => None,
+        }
+    }
+
     fn go_page(&mut self, kind: PopupKind) {
         if kind == PopupKind::Network {
             crate::controls::refresh_network(self.main.0 as isize);
@@ -1740,6 +1760,15 @@ impl App {
             (Some(PopupKind::Network), PopupSpot::Wired(n)) => self.network_wired(n),
             (Some(PopupKind::Network), PopupSpot::Wlan(n)) => self.network_wlan(n),
             (Some(PopupKind::Dock), PopupSpot::Setting(n)) => self.dock_setting(n),
+            (Some(PopupKind::Project), PopupSpot::Mode(n)) => {
+                let arg = ["/internal", "/clone", "/extend", "/external"][usize::from(n.min(3))];
+                crate::log(&format!("action project {arg}"));
+                self.display_mode = Some(n);
+                self.hide_popup();
+                if !self.qa {
+                    crate::platform::shell("DisplaySwitch.exe", Some(arg), false);
+                }
+            }
             (Some(PopupKind::Dock), PopupSpot::Engine(n)) => {
                 let url = WEB.get(n).map_or("", |(_, _, u)| *u);
                 crate::log(&format!("action web-search {}", WEB.get(n).map_or("off", |(_, name, _)| *name)));
@@ -2253,6 +2282,10 @@ impl App {
             Some(PopupKind::Calendar { month }) => json!({ "calendar": { "month": month, "title": crate::panels::month_title(*month) } }),
             Some(PopupKind::Power { back }) => json!({ "power": { "back": back, "rows": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Power(_))).count() } }),
             Some(PopupKind::Menu) => json!({ "menu": self.menu.iter().map(|m| m.text.clone()).collect::<Vec<_>>() }),
+            Some(PopupKind::Project) => json!({ "project": {
+                "modes": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Mode(_))).count(),
+                "current": self.display_mode,
+            } }),
             Some(PopupKind::Dock) => json!({ "dock": {
                 "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
                 "engines": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Engine(_))).count(),
@@ -2274,6 +2307,7 @@ impl App {
             "mic": self.mic,
             "awake": self.awake,
             "dark": self.dark,
+            "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },

@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Dwm::*;
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
-pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "moon", "copy", "columns", "dock", "quit", "file"];
+pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "mic", "micOff", "coffee", "monitor", "moon", "copy", "columns", "toggles", "dock", "quit", "file"];
 
 /// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
 /// to show through.
@@ -108,6 +108,8 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
         hits.push((Spot::Battery, Rect::new(x, top, small, slot)));
         x += small;
     }
+    hits.push((Spot::Control, Rect::new(x, top, small, slot)));
+    x += small;
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
     let tw = app.gfx.measure(&time, 16.0 * s, 500).0.max(app.gfx.measure(&date, 12.0 * s, 400).0);
     let cw = tw + 24.0 * s;
@@ -223,7 +225,8 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Spot::Launcher => app.launcher.open,
             Spot::Chevron => app.popup.kind == Some(PopupKind::Overflow),
             Spot::Clock => matches!(app.popup.kind, Some(PopupKind::Calendar { .. })),
-            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media => app.popup.kind.as_ref().is_some_and(PopupKind::page),
+            // Only the button whose page is open.
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media | Spot::Control => app.popup.kind.as_ref().is_some_and(PopupKind::page) && app.page_spot == Some(*spot),
             _ => false,
         };
         let hovered = app.hover == Some((i, *spot));
@@ -263,6 +266,7 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
             draw_icon(app, "grid", centered(r, 20.0 * s), TEXT, s);
         }
         Spot::TaskView => draw_icon(app, "taskview", centered(r, 20.0 * s), TEXT, s),
+        Spot::Control => draw_icon(app, "toggles", centered(r, 19.0 * s), TEXT, s),
         Spot::Sofa => {
             draw_icon(app, "sofa", centered(r, 20.0 * s), TEXT, s);
             // Open: the same dot as an open app's.
@@ -584,6 +588,7 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
         }
         PopupKind::Network => crate::panels::network_size(app, s),
         PopupKind::Dock => crate::panels::dock_size(s),
+        PopupKind::Project => crate::panels::project_size(s),
         PopupKind::Menu => menu_size(app, s),
         PopupKind::Control => crate::panels::control_size(app, s),
         PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
@@ -658,6 +663,7 @@ pub fn draw_popup(app: &mut App) {
         }
         PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
         PopupKind::Dock => crate::panels::draw_dock(app, w, s, &mut hits),
+        PopupKind::Project => crate::panels::draw_project(app, w, s, &mut hits),
         PopupKind::Menu => draw_menu(app, w, s, &mut hits),
         PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
         PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),
