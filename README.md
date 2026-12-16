@@ -38,7 +38,7 @@ power and search in one row that stays out of sight until you reach for it.
     <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, project, cast, volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
+    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, dark mode, project (PC screen only, duplicate, extend, second screen), volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
     <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
   </tr>
   <tr>
@@ -77,7 +77,7 @@ power and search in one row that stays out of sight until you reach for it.
 - **Hides until you want it.** The dock slides away and comes back when the pointer touches the
   bottom of the screen under it, every time, after sleep and display changes too. Maximized
   windows get the whole screen. To keep it up, tick Always show the dock in its right-click
-  menu, or switch it on in the control center's dock page (the small sliders button).
+  menu, or switch it on in the control center's dock page (the dock button at its foot).
 - **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
   at its thick edges. The pointer has weight: the top edge swells under it, lags, overshoots and
   settles, and pressing pushes it in. The launcher and panels are the same glass, a little

@@ -86,8 +86,8 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         hits.push((PopupSpot::Tile(main), body));
     }
     let mut y = p + TILE_H * s + p;
-    // The small tiles: the microphone's mute and stay awake switch; project and cast open
-    // Windows' own panels.
+    // The small tiles: the microphone's mute, stay awake and dark mode switches; project opens
+    // a menu of the display modes.
     let mic_sub = match app.mic {
         Some(true) => "Mic off",
         Some(false) => "Mic on",
@@ -96,8 +96,8 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
     let quick = [
         (tile::MIC, if app.mic == Some(true) { "micOff" } else { "mic" }, mic_sub, app.mic == Some(false), app.mic.is_some()),
         (tile::AWAKE, "coffee", "Stay awake", app.awake, true),
+        (tile::DARK, "moon", "Dark mode", app.dark, true),
         (tile::PROJECT, "monitor", "Project", false, true),
-        (tile::CAST, "cast", "Cast", false, true),
     ];
     let qw = (w - 2.0 * p - 3.0 * 8.0 * s) / 4.0;
     for (n, (t, icon_name, label, on, usable)) in quick.into_iter().enumerate() {

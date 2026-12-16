@@ -58,7 +58,9 @@ function Wait-Until([scriptblock]$cond, [int]$ms = 4000) {
   [bool](& $cond)
 }
 function Start-Glassbar {
-  if (-not (Glassbar)) { Start-Process $Exe | Out-Null }
+  # The dock's window, not any Glassbar process: a guard (the same exe) outlives a killed dock
+  # by a moment.
+  if ((Win 'Glassbar') -eq [IntPtr]::Zero) { Start-Process $Exe | Out-Null }
   Wait-Until { (Win 'GlassbarBar') -ne [IntPtr]::Zero } 6000 | Out-Null
   Start-Sleep -Milliseconds 800
 }
@@ -85,9 +87,8 @@ if ($auto) {
 } else {
   Check 'K2 maximized windows stop above the dock' ($screenH - $wa.B -ge 56) "work area ends $($screenH - $wa.B) px above the bottom"
 }
-$tray = Win 'Shell_TrayWnd'
-$gb = @(Glassbar | ForEach-Object { $_.Id })
-Check 'K3 programs'' tray icons come to Glassbar' ($gb -contains (Owner $tray))
+# Glassbar's tray window comes in front of Explorer's a moment after start.
+Check 'K3 programs'' tray icons come to Glassbar' (Wait-Until { @(Glassbar | ForEach-Object { $_.Id }) -contains (Owner (Win 'Shell_TrayWnd')) } 4000)
 
 # The Windows key, as a person presses it (not marked as Glassbar's own input).
 Press @(0x5B)
@@ -108,7 +109,7 @@ if ($more) { @((New-Object -ComObject Shell.Application).Windows()) | Select-Obj
 Stop-Process -Id (Owner (Win 'Glassbar')) -Force
 Check 'K7 killed, the taskbar comes back (the guard)' (Wait-Until { [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000)
 Start-Glassbar
-Check 'K8 started again, the taskbar is hidden again' (-not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
+Check 'K8 started again, the taskbar is hidden again' (Wait-Until { -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 4000)
 
 # Quit from its own message: the taskbar comes back, then Glassbar is started again.
 [DeskWin]::PostMessage((Win 'Glassbar'), 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null

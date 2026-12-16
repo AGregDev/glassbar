@@ -126,6 +126,15 @@ pub fn belongs(app_id: Option<&str>, exe: Option<&str>, t: &Task) -> bool {
     if t.exe.is_empty() {
         return false;
     }
+    // A packaged app's pin ("Claude_pzs8sxrjxfjjc!Claude") takes the windows its package's
+    // programs open, unless they name another packaged app: an Electron app in a package
+    // often sets an app ID of its own, or none.
+    if let Some((family, _)) = app_id.and_then(|a| a.split_once('!'))
+        && package_family_of(&t.exe).is_some_and(|f| f.eq_ignore_ascii_case(family))
+        && t.aumid.as_deref().is_none_or(|w| !w.contains('!'))
+    {
+        return true;
+    }
     // A window with its own app ID groups by it, as on Windows' taskbar: it joins a program's
     // pin only when that pin names it, or names the program by path.
     if t.aumid.is_some() && app_id.is_none_or(|a| !path_like(a)) {
@@ -133,6 +142,18 @@ pub fn belongs(app_id: Option<&str>, exe: Option<&str>, t: &Task) -> bool {
     }
     let program = exe.map(str::to_lowercase).or_else(|| app_id.and_then(path_of_app_id));
     program.is_some_and(|p| p == t.exe)
+}
+
+/// The package family ("Claude_pzs8sxrjxfjjc") of a program installed from a package, from
+/// its folder under WindowsApps ("claude_19.9903.1.0_x64__pzs8sxrjxfjjc": name, version,
+/// architecture, resource ID, publisher ID; package names have no underscores).
+pub fn package_family_of(exe: &str) -> Option<String> {
+    let lower = exe.to_lowercase();
+    let at = lower.find("\\windowsapps\\")? + "\\windowsapps\\".len();
+    let folder = lower[at..].split('\\').next()?;
+    let name = folder.split('_').next()?;
+    let publisher = folder.rsplit('_').next()?;
+    (folder.matches('_').count() >= 4 && !name.is_empty() && !publisher.is_empty()).then(|| format!("{name}_{publisher}"))
 }
 
 /// A name for a program that has no Start menu entry: its file description, else its file
@@ -385,6 +406,18 @@ mod tests {
         assert_eq!(crate::tasks::implicit_app_id(r"c:\tools\explorer.exe"), None);
         let t = task(&exe, crate::tasks::implicit_app_id(&exe));
         assert!(belongs(Some("Microsoft.Windows.Explorer"), None, &t));
+    }
+
+    #[test]
+    fn a_packaged_pin_takes_its_package_windows() {
+        let exe = r"c:\program files\windowsapps\claude_19.9903.1.0_x64__pzs8sxrjxfjjc\app\claude.exe";
+        assert_eq!(package_family_of(exe).as_deref(), Some("claude_pzs8sxrjxfjjc"));
+        assert_eq!(package_family_of(r"c:\tools\thing.exe"), None);
+        let pin = Some("Claude_pzs8sxrjxfjjc!Claude");
+        assert!(belongs(pin, None, &task(exe, None)));
+        assert!(belongs(pin, None, &task(exe, Some("com.squirrel.AnthropicClaude.claude"))));
+        assert!(!belongs(pin, None, &task(exe, Some("Claude_pzs8sxrjxfjjc!Other"))));
+        assert!(!belongs(Some("Other_abc!App"), None, &task(exe, None)));
     }
 
     fn task(exe: &str, aumid: Option<&str>) -> Task {
