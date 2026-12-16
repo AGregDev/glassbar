@@ -26,6 +26,15 @@ A release passes all of these:
 
 ## Results
 
+### 0.3.5, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1` (inside `qa\media.ps1`): 96 of 96 passed, none skipped. Private memory 56.2 MB,
+  idle CPU 0.00 %, 15 threads, X1 unchanged. Changed: B4 (a Start button, leftmost, and no Task
+  View). New: B11 (a click on Start opens the launcher, a second closes it), B12 (a right click
+  on Start sends Win+X).
+- `qa\desktop.ps1` on the installed 0.3.5: 11 of 11.
+
 ### 0.3.4, 2026-12-17
 
 - Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).

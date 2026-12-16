@@ -85,8 +85,9 @@ power and search in one row that stays out of sight until you reach for it.
   the wallpaper.
 - **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits at the
   left of the dock: one click opens the couch home screen or brings it back.
-- **A plain dock.** No Start or Task View buttons: the Windows key opens the launcher, Win+Tab
-  Task View. Show desktop (Win+D) and Task Manager (the dock's menu) are there.
+- **A plain dock.** A Start button at the left opens the launcher, for anyone who would rather
+  click than press the Windows key (right click: Windows' quick link menu). No Task View button:
+  Win+Tab opens it. Show desktop (Win+D) and Task Manager (the dock's menu) are there.
 
 Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
 and also if Glassbar is ended in Task Manager or crashes: a small guard process watches for that.

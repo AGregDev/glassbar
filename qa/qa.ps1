@@ -472,7 +472,14 @@ Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggl
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
 $s = State
-Check 'B4 the dock has no Start or Task View button (the Windows key opens the launcher)' (@($s.spots).Count -ge 5 -and -not (@($s.spots) -contains $Spot.Launcher) -and -not (@($s.spots) -contains $Spot.TaskView)) "$(@($s.spots) -join ',')"
+Check 'B4 the dock has a Start button, leftmost, and no Task View' (@($s.spots)[0] -eq $Spot.Launcher -and -not (@($s.spots) -contains $Spot.TaskView)) "$(@($s.spots) -join ',')"
+Main-Post $M.Click $Spot.Launcher $Press.Left 600
+$s = State
+Main-Post $M.Click $Spot.Launcher $Press.Left 400
+$s2 = State
+Check 'B11 a click on Start opens the launcher, a second click closes it' ($s.launcher.open -and -not $s2.launcher.open)
+Mark; Main-Post $M.Click $Spot.Launcher $Press.Right
+Check 'B12 a right click on Start opens Windows'' quick link menu (Win+X)' (Logged 'action keys \[91, 88\]')
 Mark; Main-Post $M.Desktop
 Check 'B6 show desktop' (Logged 'action keys \[91, 68\]')
 

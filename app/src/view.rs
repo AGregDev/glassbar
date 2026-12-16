@@ -65,7 +65,9 @@ pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
     let top = (h - slot) / 2.0;
     let mut x = size::PAD * s;
     let mut hits: Vec<(Spot, Rect)> = Vec::new();
-    // No Start button: the Windows key opens the launcher.
+    // Start, for anyone who would rather click than press the Windows key (no Task View).
+    hits.push((Spot::Launcher, Rect::new(x, top, slot, slot)));
+    x += slot;
     if app.sofa.is_some() {
         hits.push((Spot::Sofa, Rect::new(x, top, slot, slot)));
         x += slot;
