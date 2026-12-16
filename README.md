@@ -38,7 +38,7 @@ power and search in one row that stays out of sight until you reach for it.
     <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, microphone, stay awake, dark mode, project (a page of the display modes), volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
+    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi, Bluetooth, volume with the output in use, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
     <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
   </tr>
   <tr>
@@ -83,9 +83,10 @@ power and search in one row that stays out of sight until you reach for it.
   settles, and pressing pushes it in. The launcher and panels are the same glass, a little
   frostier so text reads. Without the live picture (a remote session) the glass is made from
   the wallpaper.
-- **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits next to
-  Task View: one click opens the couch home screen or brings it back.
-- **Task View, Show desktop, Task Manager.** All from the dock.
+- **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits at the
+  left of the dock: one click opens the couch home screen or brings it back.
+- **A plain dock.** No Start or Task View buttons: the Windows key opens the launcher, Win+Tab
+  Task View. Show desktop (Win+D) and Task Manager (the dock's menu) are there.
 
 Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
 and also if Glassbar is ended in Task Manager or crashes: a small guard process watches for that.

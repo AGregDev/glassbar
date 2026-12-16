@@ -14,8 +14,6 @@ const TILE_H: f32 = 76.0;
 const ROW_H: f32 = 40.0;
 const MEDIA_H: f32 = 76.0;
 const FOOTER_H: f32 = 56.0;
-/// The row of small tiles: microphone, stay awake, project, cast.
-const QUICK_H: f32 = 64.0;
 /// The line naming the sound output under the volume.
 const OUTPUT_H: f32 = 18.0;
 /// A switched-on tile: light glass, dark ink.
@@ -25,7 +23,7 @@ const INK: Color = Color(0.07, 0.07, 0.09, 1.0);
 // ---------- Control center ----------
 
 pub fn control_size(app: &App, s: f32) -> (f32, f32) {
-    let mut h = PAD + TILE_H + PAD + QUICK_H + PAD + ROW_H;
+    let mut h = PAD + TILE_H + PAD + ROW_H;
     if output_name(app).is_some() {
         h += OUTPUT_H;
     }
@@ -86,34 +84,6 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         hits.push((PopupSpot::Tile(main), body));
     }
     let mut y = p + TILE_H * s + p;
-    // The small tiles: the microphone's mute, stay awake and dark mode switches; project opens
-    // a menu of the display modes.
-    let mic_sub = match app.mic {
-        Some(true) => "Mic off",
-        Some(false) => "Mic on",
-        None => "No mic",
-    };
-    let quick = [
-        (tile::MIC, if app.mic == Some(true) { "micOff" } else { "mic" }, mic_sub, app.mic == Some(false), app.mic.is_some()),
-        (tile::AWAKE, "coffee", "Stay awake", app.awake, true),
-        (tile::DARK, "moon", "Dark mode", app.dark, true),
-        (tile::PROJECT, "monitor", "Project", false, true),
-    ];
-    let qw = (w - 2.0 * p - 3.0 * 8.0 * s) / 4.0;
-    for (n, (t, icon_name, label, on, usable)) in quick.into_iter().enumerate() {
-        let r = Rect::new(p + n as f32 * (qw + 8.0 * s), y, qw, QUICK_H * s);
-        let (bg, fg) = if on { (ON, INK) } else { (Color(1.0, 1.0, 1.0, 0.08), if usable { TEXT } else { DIM }) };
-        app.gfx.fill(r, bg, 12.0 * s);
-        if usable && hover == Some(PopupSpot::Tile(t)) {
-            app.gfx.fill(r, if on { Color(0.0, 0.0, 0.0, 0.06) } else { HOVER }, 12.0 * s);
-        }
-        draw_icon(app, icon_name, Rect::new(r.x + (r.w - 18.0 * s) / 2.0, r.y + 12.0 * s, 18.0 * s, 18.0 * s), fg, s);
-        app.gfx.text(label, r.x + 4.0 * s, r.y + 38.0 * s, r.w - 8.0 * s, 11.5 * s, 500, fg, Align::Center, 1, 0.0);
-        if usable {
-            hits.push((PopupSpot::Tile(t), r));
-        }
-    }
-    y += QUICK_H * s + p;
     // Sound: mute, the volume, and Settings' sound page.
     let (vol, muted) = app.status.volume.unwrap_or((0, true));
     let mute = Rect::new(p - 6.0 * s, y + (ROW_H * s - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s);
@@ -458,37 +428,6 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
 
 const DOCK_SWITCHES: [(u8, &str); 3] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, "Start with Windows")];
 const ENGINES: [&str; 4] = ["Bing", "Google", "DuckDuckGo", "Off"];
-
-const PROJECT_MODES: [(&str, &str); 4] = [("PC screen only", "monitor"), ("Duplicate", "copy"), ("Extend", "columns"), ("Second screen only", "tv")];
-
-pub fn project_size(s: f32) -> (f32, f32) {
-    (CONTROL_W * s, (8.0 + HEAD_H + PROJECT_MODES.len() as f32 * OUT_H + 8.0) * s)
-}
-
-/// The project page: the four display modes, the one in use checked.
-pub fn draw_project(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
-    let hover = app.popup.hover;
-    let p = PAD * s;
-    let mut y = draw_head(app, "Project", w, s, hits);
-    for (n, (label, icon_name)) in PROJECT_MODES.iter().enumerate() {
-        let n = n as u8;
-        let current = app.display_mode == Some(n);
-        let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
-        if current {
-            app.gfx.fill(r, Color(1.0, 1.0, 1.0, 0.08), 10.0 * s);
-        }
-        if hover == Some(PopupSpot::Mode(n)) {
-            app.gfx.fill(r, HOVER, 10.0 * s);
-        }
-        draw_icon(app, icon_name, Rect::new(p, y + 10.0 * s, 20.0 * s, 20.0 * s), if current { TEXT } else { DIM }, s);
-        app.gfx.text(label, p + 32.0 * s, y + 11.0 * s, w - 2.0 * p - 60.0 * s, 13.0 * s, if current { 500 } else { 400 }, TEXT, Align::Left, 1, 0.0);
-        if current {
-            draw_icon(app, "check", Rect::new(w - p - 18.0 * s, y + 11.0 * s, 18.0 * s, 18.0 * s), TEXT, s);
-        }
-        hits.push((PopupSpot::Mode(n), r));
-        y += OUT_H * s;
-    }
-}
 
 pub fn dock_size(s: f32) -> (f32, f32) {
     let h = 8.0 + HEAD_H + DOCK_SWITCHES.len() as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + LINK_H;

@@ -10,14 +10,15 @@ each screen. It does what the taskbar does, faster, and nothing else.
   administrator, Open file location and Close in the right-click menu; Win+1…9; middle click or
   Shift+click for a new window; drag to reorder; flashing buttons; the notification area with
   hidden icons behind an arrow (the ones Windows hides, programs run as administrator included); network (opens the network page), volume (opens sound; wheel to change), battery, a quick settings button (the control center), clock and date; one click moves between their pages;
-  Task View; Show desktop (Win+D); Task Manager.
+  Show desktop (Win+D); Task Manager. No Start or Task View buttons: the Windows key and
+  Win+Tab do those.
 - **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
   tools, sums, a command to run, or carry the search on in Windows' file search or the web.
   Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
 - **Its own control center and calendar.** Windows' Quick Settings and calendar flyouts look
   broken with the taskbar hidden, so Glassbar has its own: Wi-Fi and wired networks (switch
-  between them and join a saved or open Wi-Fi network without Settings), Bluetooth, microphone
-  mute, stay awake, dark mode, project (the display modes in Glassbar's own menu), volume and outputs, brightness, now playing, capture,
+  between them and join a saved or open Wi-Fi network without Settings), Bluetooth,
+  volume and outputs, brightness, now playing, capture,
   Settings and power; the time, date and month. Everything deeper links to Windows Settings.
 - **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
   bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up. A

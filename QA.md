@@ -10,8 +10,8 @@ A release passes all of these:
    and now playing (C4–C12), the sound page with outputs and each app's volume (C13–C17), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
-   small tiles (U1–U5), the network and speaker icons' pages and the quick settings button
-   (B7–B10), the dock page (O1–O3), glass menus (M5–M6, C21–C22),
+   the network and speaker icons' pages and the quick settings button (B7–B10), no Start,
+   Task View or small tiles (B4–B5), the dock page (O1–O3), glass menus (M5–M6, C21–C22),
    the launcher (L), settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
@@ -25,6 +25,15 @@ A release passes all of these:
    again at the end.
 
 ## Results
+
+### 0.3.3, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1` (inside `qa\media.ps1`): 93 of 93 passed, none skipped. Private memory 56 MB,
+  idle CPU 0.00 %, 16 threads, X1 unchanged. Removed with their buttons: B4 (Task View), B5
+  (Win+X on Start), U1–U5 (microphone, stay awake, dark mode, project). New: B4 (no Start or
+  Task View on the dock), B5 (no small tiles in the control center).
+- `qa\desktop.ps1` on the installed 0.3.3: 11 of 11.
 
 ### 0.3.2, 2026-12-17
 
