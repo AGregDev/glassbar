@@ -34,7 +34,7 @@ mod winkey;
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
@@ -603,7 +603,9 @@ fn make_bars(app: &mut App) {
         let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
         let room = (size::ROOM * screen.scale) as i32;
         let a = screen.area;
-        let edge = if auto {
+        // The strip that brings a hidden dock out (auto-hide, or stepped aside for a maximized
+        // window); shown only while the dock is down.
+        let edge = {
             let e = create(c.edge, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!(""));
             // SAFETY: our own layered window: almost transparent, but still under the pointer.
             unsafe {
@@ -611,14 +613,12 @@ fn make_bars(app: &mut App) {
                 let _ = SetWindowPos(e, Some(HWND_TOPMOST), a.left, a.bottom - 2, a.right - a.left, 2, SWP_NOACTIVATE);
             }
             Some(e)
-        } else {
-            None
         };
         let appbar_on = !app.qa && !auto;
         if appbar_on {
             appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
         }
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
         // The dock is left out of screen captures, its own included: its glass shows what is
         // behind it, not itself. (So screenshots don't show the dock either.)
         if live_glass(app.qa) {
@@ -628,11 +628,28 @@ fn make_bars(app: &mut App) {
             }
         }
     }
+    watch_zoom(!(app.store.flag("autoHide") && !app.qa));
     app.check_covered();
-    if auto {
-        set_timer(app.main, T_EDGE, 50);
+    watch_edge(app.main, app.any_hides());
+}
+
+/// Watches the bottom edge (`edge_poll`) while a dock hides, and only then.
+pub fn watch_edge(main: HWND, on: bool) {
+    if on {
+        set_timer(main, T_EDGE, 50);
     } else {
-        kill_timer(app.main, T_EDGE);
+        kill_timer(main, T_EDGE);
+    }
+}
+
+/// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
+pub fn reserve(hwnd: HWND, screen: &glass::Screen, on: bool) {
+    if on {
+        let a = screen.area;
+        let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
+        appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
+    } else {
+        appbar(hwnd, None);
     }
 }
 
@@ -1171,7 +1188,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     None => kill_timer(app.main, T_HOVER),
                 }
             }
-            if app.store.flag("autoHide") {
+            if app.hides(i) {
                 set_timer(app.main, T_AUTOHIDE, 250);
             }
             Some(LRESULT(0))
@@ -1249,7 +1266,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_APPBAR => {
             match w.0 as u32 {
-                ABN_POSCHANGED => {
+                ABN_POSCHANGED if !app.bars[i].maxed => {
                     let a = app.bars[i].screen.area;
                     let reserve = ((size::BAR_H + 2.0 * size::GAP) * s) as i32;
                     appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
@@ -1458,6 +1475,15 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         return;
     }
     let main = MAIN.load(Ordering::SeqCst);
+    if event == EVENT_OBJECT_LOCATIONCHANGE {
+        // Only the window in front being maximized or restored matters (`watch_zoom`).
+        // SAFETY: reads which window is in front and its state.
+        let (front, zoomed) = unsafe { (GetForegroundWindow() == hwnd, IsZoomed(hwnd).as_bool()) };
+        if front && ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
+            post(main, WM_REFRESH, 0);
+        }
+        return;
+    }
     if event == EVENT_OBJECT_SHOW {
         let class = tasks::class_of(hwnd);
         if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
@@ -1466,6 +1492,28 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         return;
     }
     post(main, WM_REFRESH, 0);
+}
+
+/// The window in front was maximized when last seen (`watch_zoom`).
+static ZOOMED: AtomicBool = AtomicBool::new(false);
+/// The hook on windows moving, while the dock is always shown.
+static ZOOM_HOOK: AtomicIsize = AtomicIsize::new(0);
+
+/// With the dock always shown, watches for the window in front being maximized or restored
+/// (the dock steps aside for it). Windows moving is a busy event: watched only then.
+fn watch_zoom(on: bool) {
+    let hook = ZOOM_HOOK.load(Ordering::Relaxed);
+    // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
+    // removed with the handle it gave.
+    unsafe {
+        if on && hook == 0 {
+            let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            ZOOM_HOOK.store(h.0 as isize, Ordering::Relaxed);
+        } else if !on && hook != 0 {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
+            ZOOM_HOOK.store(0, Ordering::Relaxed);
+        }
+    }
 }
 
 fn hook_events(qa: bool) {

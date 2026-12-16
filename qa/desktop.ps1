@@ -23,6 +23,7 @@ public static class DeskWin {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, ref RECT r, uint f);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
@@ -84,6 +85,9 @@ $screenH = [DeskWin]::GetSystemMetrics(1)
 $auto = (Get-Content (Join-Path $env:APPDATA 'glassbar\glassbar.json') -Raw | ConvertFrom-Json).settings.autoHide
 if ($auto) {
   Check 'K2 auto-hide: maximized windows use the whole screen' ($screenH - $wa.B -le 2) "work area ends $($screenH - $wa.B) px above the bottom"
+} elseif ([DeskWin]::IsZoomed([DeskWin]::GetForegroundWindow())) {
+  # A maximized window in front: the dock steps aside and gives it the whole screen.
+  Check 'K2 a maximized window in front gets the whole screen (the dock steps aside)' ($screenH - $wa.B -le 2) "work area ends $($screenH - $wa.B) px above the bottom"
 } else {
   Check 'K2 maximized windows stop above the dock' ($screenH - $wa.B -ge 56) "work area ends $($screenH - $wa.B) px above the bottom"
 }

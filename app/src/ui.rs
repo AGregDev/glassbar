@@ -114,6 +114,10 @@ pub struct Bar {
     pub covered: bool,
     /// Auto-hide: the dock is out (the pointer reached the bottom edge).
     pub out: bool,
+    /// A maximized window is in front on this screen while the dock is always shown: the dock
+    /// steps aside as with auto-hide (the pointer at the bottom edge brings it out) and gives
+    /// its reserved space to the window.
+    pub maxed: bool,
     /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
     pub edge: Option<HWND>,
     pub dirty: bool,
@@ -636,6 +640,26 @@ impl App {
         let busy = !self.qa && !sofa && !overlay && crate::platform::full_screen_busy();
         let full = fg != 0 && !self.qa && (covers_screen(HWND(fg as *mut _)) || busy);
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        // A maximized program window in front, with the dock always shown: that screen's dock
+        // steps aside and the window gets the whole screen.
+        let always = !(self.store.flag("autoHide") && !self.qa);
+        let zoomed = if always && !full && fg != 0 && maximized_program(HWND(fg as *mut _), self.qa) { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        let mut edges = false;
+        for i in 0..self.bars.len() {
+            let maxed = zoomed == Some(self.bars[i].screen.handle);
+            if maxed != self.bars[i].maxed {
+                crate::log(&format!("dock {i} {}", if maxed { "steps aside for a maximized window" } else { "back: no maximized window in front" }));
+                let b = &mut self.bars[i];
+                b.maxed = maxed;
+                b.out = false;
+                if b.appbar {
+                    crate::reserve(b.hwnd, &b.screen, !maxed);
+                }
+                self.place_bar(i);
+            }
+            edges |= self.hides(i);
+        }
+        crate::watch_edge(self.main, edges);
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
             if let Some(e) = self.bars[i].edge {
@@ -652,11 +676,22 @@ impl App {
         }
     }
 
+    /// Whether a dock hides until the pointer brings it out: auto-hide, or a maximized window
+    /// in front on its screen.
+    pub fn hides(&self, i: usize) -> bool {
+        (self.store.flag("autoHide") && !self.qa) || self.bars.get(i).is_some_and(|b| b.maxed)
+    }
+
+    /// Whether any dock hides until the pointer brings it out.
+    pub fn any_hides(&self) -> bool {
+        (0..self.bars.len()).any(|i| self.hides(i))
+    }
+
     /// Whether a dock should be up: always, or with auto-hide while the pointer brought it out,
     /// the launcher is open, or a panel or menu of it is. The launcher, a panel or a menu bring
     /// it up even over a full-screen program: they belong to it and would float alone.
     fn bar_wanted(&self, i: usize) -> bool {
-        let auto = self.store.flag("autoHide") && !self.qa;
+        let auto = self.hides(i);
         let b = &self.bars[i];
         let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
         let asked = self.launcher.open || panel || self.menu_on.is_some() || (i == 0 && self.pad.is_some());
@@ -666,7 +701,7 @@ impl App {
     /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides up from the
     /// bottom edge and back down (`slide_step`); otherwise it just shows.
     pub fn place_bar(&mut self, i: usize) {
-        let auto = self.store.flag("autoHide") && !self.qa;
+        let auto = self.hides(i);
         let show = self.bar_wanted(i);
         let b = &mut self.bars[i];
         if !auto || b.covered {
@@ -723,7 +758,7 @@ impl App {
         }
         if !visible {
             // Down: the strip at the bottom edge brings it out again (it was hidden while up).
-            let auto = self.store.flag("autoHide") && !self.qa;
+            let auto = self.hides(i);
             if let Some(e) = self.bars[i].edge
                 && auto
                 && !self.bars[i].covered
@@ -777,7 +812,7 @@ impl App {
 
     /// Auto-hide: puts docks away once the pointer is off them (and their pop-up).
     pub fn put_away_check(&mut self) -> bool {
-        if !self.store.flag("autoHide") || self.launcher.open {
+        if !self.any_hides() || self.launcher.open {
             return self.bars.iter().any(|b| b.out);
         }
         let mut p = POINT::default();
@@ -787,8 +822,9 @@ impl App {
         }
         let mut any = false;
         for i in 0..self.bars.len() {
+            let hides = self.hides(i);
             let b = &self.bars[i];
-            if !b.out {
+            if !b.out || !hides {
                 continue;
             }
             let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
@@ -1670,7 +1706,7 @@ impl App {
         self.popup.kind = None;
         self.popup.hover = None;
         crate::view::drop_thumbnails(&mut self.popup);
-        if self.store.flag("autoHide") {
+        if self.any_hides() {
             crate::autohide_soon(self.main);
         }
         // SAFETY: hides our own window.
@@ -2228,6 +2264,7 @@ impl App {
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
+            "docks": self.bars.iter().map(|b| json!({ "shown": b.shown > 0.0, "maxed": b.maxed })).collect::<Vec<_>>(),
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
@@ -2246,6 +2283,21 @@ impl App {
 
 fn app_row(entries: &[Entry], i: usize) -> Found {
     Found { name: entries[i].name.clone(), kind: Kind::App, launch: Launch::AppId(entries[i].app_id.clone()), entry: Some(i), glyph: "app" }
+}
+
+/// A program's maximized window with a title bar (not ours, not the desktop's, not hidden).
+/// A QA run counts only its stand-ins.
+fn maximized_program(h: HWND, qa: bool) -> bool {
+    if shell_overlay(h) {
+        return false;
+    }
+    let class = crate::tasks::class_of(h);
+    let ours = if qa { class != "GlassbarStandin" } else { class.starts_with("Glassbar") };
+    if ours || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") {
+        return false;
+    }
+    // SAFETY: reads a window's state and style.
+    unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 && IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() }
 }
 
 /// Whether a window covers its whole screen (a full-screen game or video).

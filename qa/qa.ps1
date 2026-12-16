@@ -25,6 +25,7 @@ public static class QaWin {
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 '@
@@ -482,6 +483,16 @@ Mark; Main-Post $M.Click $Spot.Launcher $Press.Right
 Check 'B12 a right click on Start opens Windows'' quick link menu (Win+X)' (Logged 'action keys \[91, 88\]')
 Mark; Main-Post $M.Desktop
 Check 'B6 show desktop' (Logged 'action keys \[91, 68\]')
+
+# A maximized window in front: the always-shown dock steps aside, and comes back once it is not.
+[void][QaWin]::ShowWindow($notes, 3)
+Start-Sleep -Milliseconds 900
+$s = State
+Check-Focus 'B13 a maximized window in front hides the dock' ($s.docks[0].maxed -and -not $s.docks[0].shown) "$($s.docks | ConvertTo-Json -Compress)"
+[void][QaWin]::ShowWindow($notes, 9)
+Start-Sleep -Milliseconds 900
+$s = State
+Check 'B14 restored, the dock is back' (-not $s.docks[0].maxed -and $s.docks[0].shown) "$($s.docks | ConvertTo-Json -Compress)"
 
 # ---------------------------------------------------------------- launcher
 Main-Post $M.Win 0 0 600

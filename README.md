@@ -77,7 +77,9 @@ power and search in one row that stays out of sight until you reach for it.
 - **Hides until you want it.** The dock slides away and comes back when the pointer touches the
   bottom of the screen under it, every time, after sleep and display changes too. Maximized
   windows get the whole screen. To keep it up, tick Always show the dock in its right-click
-  menu, or on the dock page (Dock settings in that menu).
+  menu, or on the dock page (Dock settings in that menu): windows then stop above it, except a
+  maximized window in front, which gets the whole screen while the dock steps aside (the pointer
+  at the bottom still brings it out).
 - **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
   at its thick edges. The pointer has weight: the top edge swells under it, lags, overshoots and
   settles, and pressing pushes it in. The launcher and panels are the same glass, a little

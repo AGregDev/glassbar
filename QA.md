@@ -26,6 +26,18 @@ A release passes all of these:
 
 ## Results
 
+### 0.3.6, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1`: 98 of 98 passed, none skipped. Private memory 56.4 MB, idle CPU 0.00 %, 16
+  threads, X1 unchanged. New: B13 (a maximized window in front hides the always-shown dock),
+  B14 (restored, the dock is back).
+- On the installed 0.3.6 with Always show on: a maximized window in front gets the whole screen
+  (work area 1440 of 1440) and the dock hides; the pointer at the bottom edge brings it out, it
+  goes down again once the pointer leaves; restored, the space (80 px) and the dock come back.
+- `qa\desktop.ps1` on the installed 0.3.6: 11 of 11 (K2 now also covers a maximized window in
+  front).
+
 ### 0.3.5, 2026-12-17
 
 - Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
