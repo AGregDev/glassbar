@@ -364,6 +364,9 @@ Check 'C6 the brightness slider sets the brightness' (Logged 'action brightness 
 Mark; Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
 $s = State
 Check 'C7 mute' ((Logged 'action mute') -and $s.popup.control.muted -eq $true)
+Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
+$s = State
+Check 'C7 a second click unmutes' ($s.popup.control.muted -eq $false -and $s.popup.control.volume -eq 25)
 Mark; Main-Post $M.Popup $Tile.Play $PopupAs.Tile 300
 $s = State
 Check 'C8 play and pause what is playing' ((Logged 'action media toggle') -and $s.playing.playing -eq $false)
@@ -383,6 +386,9 @@ $s = State
 Check 'C16 an app''s mute button' ((Logged 'action app-mute Music on') -and $s.popup.sound.apps[1].muted -eq $true)
 $s = State
 Check 'C17 the sound panel stands alone: no back arrow' ($null -ne $s.popup.sound -and -not $s.popupBack)
+Mark; Main-Post $M.Popup 60 $PopupAs.Slider 300
+$s = State
+Check 'C24 the sound panel has the volume slider too' ((Logged 'action set-volume 60') -and $s.popup.sound.volume -eq 60) "$($s.popup.sound.volume)"
 # The network panel: wired adapters and Wi-Fi networks, switched here.
 Main-Post $M.Click $Spot.Net $Press.Left 500
 $s = State

@@ -2266,6 +2266,7 @@ impl App {
                 "wlans": self.controls.wlans.iter().map(|w| json!({ "ssid": w.ssid, "connected": w.connected, "saved": w.saved, "secure": w.secure })).collect::<Vec<_>>(),
             } }),
             Some(PopupKind::Sound) => json!({ "sound": {
+                "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),
                 "outputs": self.mixer.outputs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(),
                 "default": self.mixer.outputs.iter().find(|o| self.mixer.default.as_deref() == Some(&o.id)).map(|o| o.name.clone()),
                 "apps": self.mixer.apps.iter().map(|a| json!({ "name": a.name, "volume": a.volume, "muted": a.muted })).collect::<Vec<_>>(),
