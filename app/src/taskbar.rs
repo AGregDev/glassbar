@@ -5,6 +5,8 @@
 //! Glassbar's data folder first. Giving it back (`restore`) puts that setting back, shows the
 //! windows and removes the file: on quitting, from `--restore` and Uninstall, and from the
 //! `--guard` process, which outlives a Glassbar that crashed or was ended from Task Manager.
+//! At sign-out, when Glassbar starts with Windows, it is not given back (`KEEP_TASKBAR` in
+//! main.rs): Windows then signs in with the taskbar already on auto-hide, so it never flashes up.
 
 use std::path::Path;
 use windows::Win32::Foundation::*;

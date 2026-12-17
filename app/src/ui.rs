@@ -228,6 +228,7 @@ pub mod setting {
     pub const ALWAYS_SHOW: u8 = 0;
     pub const ALL_DISPLAYS: u8 = 1;
     pub const AUTOSTART: u8 = 2;
+    pub const OVER_FULL_SCREEN: u8 = 3;
 }
 
 pub mod slider {
@@ -355,6 +356,8 @@ pub mod cmd {
     pub const QUIT: u32 = 29;
     /// The dock page of the control center.
     pub const DOCK_SETTINGS: u32 = 30;
+    /// Show the dock over full-screen windows (videos, apps), not over games.
+    pub const OVER_FULL_SCREEN: u32 = 31;
 
     pub const RECENT: u32 = 1000;
 }
@@ -638,7 +641,10 @@ impl App {
         // Windows then reports full screen too, but no program is. The dock stays usable.
         let overlay = fg != 0 && shell_overlay(HWND(fg as *mut _));
         let busy = !self.qa && !sofa && !overlay && crate::platform::full_screen_busy();
-        let full = fg != 0 && !self.qa && (covers_screen(HWND(fg as *mut _)) || busy);
+        // With "Show over full-screen windows", only a game (or a presentation) puts the dock
+        // away: a video or an app filling the screen keeps it, as if it were not full screen.
+        let over = self.store.flag("overFullScreen");
+        let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
         // A maximized program window in front, with the dock always shown: that screen's dock
         // steps aside and the window gets the whole screen.
@@ -1233,6 +1239,12 @@ impl App {
                 self.store.flush();
                 crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
             }
+            (_, cmd::OVER_FULL_SCREEN) => {
+                let on = !self.store.flag("overFullScreen");
+                self.store.set("overFullScreen", Value::Bool(on));
+                self.store.flush();
+                self.check_covered();
+            }
             (_, cmd::ALL_DISPLAYS) => {
                 let on = !self.store.flag("allDisplays");
                 self.store.set("allDisplays", Value::Bool(on));
@@ -1548,6 +1560,7 @@ impl App {
         let c = match n {
             setting::ALWAYS_SHOW => cmd::AUTO_HIDE,
             setting::ALL_DISPLAYS => cmd::ALL_DISPLAYS,
+            setting::OVER_FULL_SCREEN => cmd::OVER_FULL_SCREEN,
             _ => cmd::AUTOSTART,
         };
         crate::log(&format!("action dock-setting {n}"));
@@ -2318,6 +2331,18 @@ fn shell_overlay(h: HWND) -> bool {
     // SAFETY: writes the window's process ID into a local.
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
     crate::tasks::exe_of(pid).contains("\\windows\\systemapps\\")
+}
+
+/// Whether a full-screen window is a game's: one Windows' Game Bar knows, or a program from a
+/// game library's folder. (A Direct3D game that takes the screen for itself is found by
+/// `full_screen_busy` too.)
+fn game_window(h: HWND) -> bool {
+    const LIBRARIES: [&str; 8] = ["\\steamapps\\", "\\epic games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\battle.net\\"];
+    let mut pid = 0u32;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let exe = crate::tasks::exe_of(pid);
+    LIBRARIES.iter().any(|l| exe.contains(l)) || crate::platform::known_game(&exe)
 }
 
 fn covers_screen(h: HWND) -> bool {

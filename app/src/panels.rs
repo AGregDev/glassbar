@@ -396,7 +396,7 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
 
 // ---------- The dock page ----------
 
-const DOCK_SWITCHES: [(u8, &str); 3] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, "Start with Windows")];
+const DOCK_SWITCHES: [(u8, &str); 4] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::OVER_FULL_SCREEN, "Show over full-screen windows"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, "Start with Windows")];
 const ENGINES: [&str; 4] = ["Bing", "Google", "DuckDuckGo", "Off"];
 
 pub fn dock_size(s: f32) -> (f32, f32) {
@@ -412,6 +412,7 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
         let on = match n {
             crate::ui::setting::ALWAYS_SHOW => !app.store.flag("autoHide"),
             crate::ui::setting::ALL_DISPLAYS => app.store.flag("allDisplays"),
+            crate::ui::setting::OVER_FULL_SCREEN => app.store.flag("overFullScreen"),
             _ => app.store.flag("launchAtLogin"),
         };
         let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);

@@ -24,7 +24,9 @@ each screen. It does what the taskbar does, faster, and nothing else.
   bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up and its space free,
   except for a maximized window in front: the dock steps aside for it (the bottom edge still
   brings it out). A
-  full-screen game or video puts it away; Windows' own invisible overlays do not.
+  full-screen game or video puts it away; Windows' own invisible overlays do not. With Show
+  over full-screen windows on, only games (and presentations) put it away: over a full-screen
+  video or app it acts as anywhere else.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
   a rim of light, a colour fringe, smooth corners). The pointer weighs on it: the top edge swells
   under the pointer, follows it on a spring and is pushed in by a press. The launcher and panels
@@ -36,7 +38,8 @@ each screen. It does what the taskbar does, faster, and nothing else.
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
   the dock is up.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
-  crashes (a guard process restores it).
+  crashes (a guard process restores it). Signing out with Glassbar set to start with Windows
+  leaves the taskbar on auto-hide, so it does not flash up at the next sign-in.
 
 ## On purpose, not in Glassbar
 
