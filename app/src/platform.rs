@@ -30,6 +30,45 @@ pub fn full_screen_busy() -> bool {
     }
 }
 
+/// Whether a program is one Windows knows as a game: Game Bar's list of the games it has seen
+/// (`HKCU\System\GameConfigStore\Children`, each with the game's path). `exe` is lowercase.
+pub fn known_game(exe: &str) -> bool {
+    use windows::Win32::System::Registry::*;
+    if exe.is_empty() {
+        return false;
+    }
+    let mut key = HKEY::default();
+    // SAFETY: opens a key for reading; closed below.
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w!("System\\GameConfigStore\\Children"), None, KEY_READ, &mut key) }.is_err() {
+        return false;
+    }
+    let mut found = false;
+    for i in 0.. {
+        let mut name = [0u16; 256];
+        let mut len = name.len() as u32;
+        // SAFETY: writes a subkey's name into a local buffer of the given size.
+        if unsafe { RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) }.is_err() {
+            break;
+        }
+        let mut path = [0u16; 1024];
+        let mut size = (path.len() * 2) as u32;
+        // SAFETY: reads a string value into a local buffer of the given size (in bytes).
+        let ok = unsafe { RegGetValueW(key, PCWSTR(name.as_ptr()), w!("MatchedExeFullPath"), RRF_RT_REG_SZ, None, Some(path.as_mut_ptr().cast()), Some(&mut size)) }.is_ok();
+        if ok {
+            let n = (size as usize / 2).saturating_sub(1).min(path.len());
+            if String::from_utf16_lossy(&path[..n]).to_lowercase() == exe {
+                found = true;
+                break;
+            }
+        }
+    }
+    // SAFETY: closes the key opened above.
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    found
+}
+
 pub fn focus(h: HWND) {
     // SAFETY: Win32 calls on window handles; AttachThreadInput is undone before returning.
     unsafe {

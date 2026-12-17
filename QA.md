@@ -11,7 +11,7 @@ A release passes all of these:
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
    the network and speaker icons' pages and the quick settings button (B7–B10), no Start,
-   Task View or small tiles (B4–B5), the dock page (O1–O3), glass menus (M5–M6, C21–C22),
+   Task View or small tiles (B4–B5), the dock page (O1–O4), glass menus (M5–M6, C21–C22),
    the launcher (L), settings (C1–C3), closing windows (W), performance (F),
    quitting (Q), and that nothing outside its folder changed (X1). D4–D6, D8 and L2 move the
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
@@ -25,6 +25,17 @@ A release passes all of these:
    again at the end.
 
 ## Results
+
+### 0.3.7, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1`: 99 of 99 passed, none skipped. Private memory 56 MB, idle CPU 0.00 %, 16
+  threads, X1 unchanged. New: O4 (Show over full-screen windows is a switch on the dock page,
+  saved). Two earlier runs failed focus and typing checks (B13, L5–L12) while the desk was in
+  use; the run above was left alone.
+- Not covered by QA (it never looks at real full-screen windows or signs out): the dock over a
+  full-screen video with the new switch on, and the taskbar staying hidden from sign-out to
+  sign-in.
 
 ### 0.3.6, 2026-12-17
 

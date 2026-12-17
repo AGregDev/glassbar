@@ -405,7 +405,7 @@ Check 'C23 the control center''s Wi-Fi and Bluetooth tiles are plain switches (n
 # The dock page, from the dock's menu (Dock settings).
 Main-Post $M.Cmd $Cmd.DockSettings 0 400
 $s = State
-Check 'O1 Dock settings opens the dock page' ($s.popup.dock.switches -eq 3 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
+Check 'O1 Dock settings opens the dock page' ($s.popup.dock.switches -eq 4 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
 Shot $script:popup 'dock-settings'
 Main-Post $M.Popup 0 $PopupAs.Setting 400
 $set = (Get-Content $json -Raw | ConvertFrom-Json).settings
@@ -416,6 +416,10 @@ Main-Post $M.Popup 2 $PopupAs.Engine 300
 $set = (Get-Content $json -Raw | ConvertFrom-Json).settings
 Check 'O3 the web search engine is picked on the page' ($set.autoHide -eq $true -and $set.webSearch -match 'duckduckgo') "$($set | ConvertTo-Json -Compress)"
 Main-Post $M.Popup 0 $PopupAs.Engine 300
+Main-Post $M.Popup 3 $PopupAs.Setting 300
+$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+Check 'O4 Show over full-screen windows is a switch on the page, saved' ($set.overFullScreen -eq $true -and $null -ne $s.popup.dock)
+Main-Post $M.Popup 3 $PopupAs.Setting 300
 # Always show rebuilds the docks (WM_SCREENS): the dock's window is a new one now.
 $script:bar = [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value)
 Main-Post $M.Popup $Tile.Back $PopupAs.Tile 300

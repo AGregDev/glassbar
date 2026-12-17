@@ -101,6 +101,10 @@ static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// The `--guard` process, ended at sign-out so it does not give the taskbar back then.
+static GUARD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+/// The session is ending and Glassbar starts with Windows: the taskbar stays on auto-hide.
+static KEEP_TASKBAR: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1027,6 +1031,16 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             None
         }
         WM_CLOSE | WM_ENDSESSION => {
+            // Signing out or shutting down: when Glassbar starts again at sign-in, leave the
+            // taskbar on auto-hide (`taskbar.txt` keeps the setting from before), so Windows
+            // does not show it for a moment before Glassbar hides it again.
+            if msg == WM_ENDSESSION && w.0 != 0 && !app.qa && install::autostart() {
+                KEEP_TASKBAR.store(true, Ordering::SeqCst);
+                if let Some(mut g) = GUARD.lock().ok().and_then(|mut g| g.take()) {
+                    let _ = g.kill();
+                }
+                log("session ending: the taskbar stays hidden");
+            }
             app.quit = true;
             Some(LRESULT(0))
         }
@@ -1768,6 +1782,10 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         }
         m
     };
+    // Hide Windows' taskbar first, before anything slower: at sign-in it is on screen until now.
+    if !qa {
+        taskbar::hide(&data);
+    }
     for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, false)] {
         register(class, Some(wndproc), dbl);
     }
@@ -1864,13 +1882,15 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     let tray_host = create(c.tray, WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!(""));
     let mut winkey_thread = None;
     if !qa {
-        taskbar::hide(&app.data);
         hide_taskbar_later(main.0 as isize);
         EXPLORER.with(|e| e.set(tray::explorer_tray()));
         // The guard gives the taskbar back if this process ends without doing so.
         use std::os::windows::process::CommandExt;
         let exe = std::env::current_exe().unwrap_or_default();
-        let _ = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
+        let guard = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
+        if let (Ok(g), Ok(mut slot)) = (guard, GUARD.lock()) {
+            *slot = Some(g);
+        }
         winkey_thread = winkey::start(main.0 as isize);
         pad::start(main.0 as isize);
     }
@@ -1923,7 +1943,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     unsafe {
         let _ = DestroyWindow(tray_host);
     }
-    if !qa {
+    if !qa && !KEEP_TASKBAR.load(Ordering::SeqCst) {
         taskbar::restore(&data);
     }
     if let Some(app) = app.as_mut() {
