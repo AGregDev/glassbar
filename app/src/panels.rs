@@ -76,16 +76,7 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
     }
     let mut y = p + TILE_H * s + p;
     // Sound: mute and the volume (outputs and apps are the speaker's own panel).
-    let (vol, muted) = app.status.volume.unwrap_or((0, true));
-    let mute = Rect::new(p - 6.0 * s, y + (ROW_H * s - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s);
-    if hover == Some(PopupSpot::Tile(tile::MUTE)) {
-        app.gfx.fill(mute, HOVER, 10.0 * s);
-    }
-    draw_icon(app, if muted || vol == 0 { "volumeX" } else { "sound" }, centered(mute, 19.0 * s), TEXT, s);
-    hits.push((PopupSpot::Tile(tile::MUTE), mute));
-    let track = Rect::new(mute.right() + 8.0 * s, y, w - p - mute.right() - 8.0 * s, ROW_H * s);
-    draw_slider(app, track, if muted { 0.0 } else { vol as f32 / 100.0 }, app.popup.slide == Some(slider::VOLUME), s);
-    hits.push((PopupSpot::Slider(slider::VOLUME), track));
+    let (mute, track) = draw_volume(app, y, w, s, hits);
     y += ROW_H * s;
     // Brightness, when a screen lets it be set.
     if let Some(b) = app.controls.brightness {
@@ -140,6 +131,24 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
     }
 }
 
+/// The mute button and the volume slider of the output in use, a row `ROW_H` tall from `y`;
+/// returns where the two are, for rows below to line up. The control center and the sound panel
+/// both have it.
+fn draw_volume(app: &mut App, y: f32, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) -> (Rect, Rect) {
+    let p = PAD * s;
+    let (vol, muted) = app.status.volume.unwrap_or((0, true));
+    let mute = Rect::new(p - 6.0 * s, y + (ROW_H * s - 36.0 * s) / 2.0, 36.0 * s, 36.0 * s);
+    if app.popup.hover == Some(PopupSpot::Tile(tile::MUTE)) {
+        app.gfx.fill(mute, HOVER, 10.0 * s);
+    }
+    draw_icon(app, if muted || vol == 0 { "volumeX" } else { "sound" }, centered(mute, 19.0 * s), TEXT, s);
+    hits.push((PopupSpot::Tile(tile::MUTE), mute));
+    let track = Rect::new(mute.right() + 8.0 * s, y, w - p - mute.right() - 8.0 * s, ROW_H * s);
+    draw_slider(app, track, if muted { 0.0 } else { vol as f32 / 100.0 }, app.popup.slide == Some(slider::VOLUME), s);
+    hits.push((PopupSpot::Slider(slider::VOLUME), track));
+    (mute, track)
+}
+
 // ---------- The sound page ----------
 
 const HEAD_H: f32 = 44.0;
@@ -153,7 +162,7 @@ pub const MAX_APPS: usize = 8;
 pub fn sound_size(app: &App, s: f32) -> (f32, f32) {
     let outs = app.mixer.outputs.len().max(1) as f32;
     let apps = app.mixer.apps.len().clamp(1, MAX_APPS) as f32;
-    let h = 8.0 + HEAD_H + LABEL_H + outs * OUT_H + 8.0 + LABEL_H + apps * APP_H + 8.0 + LINK_H;
+    let h = 8.0 + HEAD_H + ROW_H + 8.0 + LABEL_H + outs * OUT_H + 8.0 + LABEL_H + apps * APP_H + 8.0 + LINK_H;
     (CONTROL_W * s, h * s)
 }
 
@@ -161,7 +170,11 @@ pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     let hover = app.popup.hover;
     let p = PAD * s;
     let mut y = draw_head(app, "Sound", false, w, s, hits);
+    // The volume of the output in use, as in the control center.
+    draw_volume(app, y, w, s, hits);
+    y += ROW_H * s + 8.0 * s;
     // The outputs: the one in use has a check.
+    app.gfx.fill(Rect::new(0.0, y, w, 1.0), LINE, 0.0);
     app.gfx.text("Output", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, DIM, Align::Left, 1, 0.0);
     y += LABEL_H * s;
     let outputs = app.mixer.outputs.clone();

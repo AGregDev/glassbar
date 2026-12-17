@@ -7,7 +7,7 @@ A release passes all of these:
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
    buttons (B), the Sofa button (D11), the pointer's weight on the glass (D12–D16), the control center, calendar
-   and now playing (C4–C12), the sound page with outputs and each app's volume (C13–C17), Win
+   and now playing (C4–C12), the sound page with outputs, the volume and each app's volume (C13–C17, C24), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
    the network and speaker icons' pages and the quick settings button (B7–B10), no Start,
@@ -25,6 +25,14 @@ A release passes all of these:
    again at the end.
 
 ## Results
+
+### 0.3.8, 2026-12-17
+
+- Clippy: 0 warnings. `cargo test`: 33 passed (2 ignored).
+- `qa\qa.ps1`: 101 of 101 passed, none skipped. Private memory 56.1 MB, idle CPU 0.00 %, 16
+  threads, X1 unchanged. New: C24 (the sound panel has the volume slider too), and C7 checks
+  that a second click unmutes. Earlier runs failed S2 once and F2 once (idle CPU 0.83 %) while
+  the desk was in use; the runs after them passed.
 
 ### 0.3.7, 2026-12-17
 
