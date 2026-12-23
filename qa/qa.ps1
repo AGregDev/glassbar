@@ -199,7 +199,7 @@ function Start-Qa {
 }
 
 function Stop-All {
-  foreach ($s in $standins) { if (-not $s.HasExited) { $s.Kill() } }
+  foreach ($s in $standins) { if (-not $s.HasExited) { $s.Kill(); [void]$s.WaitForExit(3000) } }
   $standins.Clear()
   Get-Process glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | ForEach-Object { $_.Kill() }
 }

@@ -141,7 +141,17 @@ pub fn belongs(app_id: Option<&str>, exe: Option<&str>, t: &Task) -> bool {
         return false;
     }
     let program = exe.map(str::to_lowercase).or_else(|| app_id.and_then(path_of_app_id));
-    program.is_some_and(|p| p == t.exe)
+    program.is_some_and(|p| p == t.exe || (t.aumid.is_none() && starts_version(&p, &t.exe)))
+}
+
+/// Whether `launcher` is the small program that starts `exe` from a version folder beside it:
+/// Discord's shortcut names `discord\discord.exe`, its window belongs to
+/// `discord\phoenix-2.0.101989\discord.exe`. Both paths are lower case.
+fn starts_version(launcher: &str, exe: &str) -> bool {
+    let Some((dir, file)) = launcher.rsplit_once('\\') else { return false };
+    let Some((folder, name)) = exe.strip_prefix(dir).and_then(|r| r.strip_prefix('\\')).and_then(|r| r.split_once('\\')) else { return false };
+    let version = folder.rsplit('-').next().unwrap_or(folder);
+    name == file && version.contains('.') && version.split('.').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The package family ("Claude_pzs8sxrjxfjjc") of a program installed from a package, from
@@ -440,6 +450,22 @@ mod tests {
         assert!(belongs(Some(r"c:\tools\thing.exe"), None, &task(r"c:\tools\thing.exe", Some("Vendor.Thing"))));
         // A window whose program can't be read matches only by ID.
         assert!(!belongs(None, Some(""), &task("", None)));
+    }
+
+    #[test]
+    fn a_launcher_pin_takes_the_version_it_starts() {
+        let id = Some("com.squirrel.Discord.Discord");
+        let pin = Some(r"C:\Apps\Discord\Discord.exe");
+        let new = r"c:\apps\discord\phoenix-2.0.101989\discord.exe";
+        assert!(belongs(id, pin, &task(new, None)));
+        assert!(belongs(None, pin, &task(new, None)));
+        assert!(belongs(id, pin, &task(r"c:\apps\discord\app-1.0.9275\discord.exe", None)));
+        assert!(belongs(id, pin, &task(r"c:\apps\discord\1.0.9275\discord.exe", None)));
+        // A window with another ID, another program, or a folder that is no version stays apart.
+        assert!(!belongs(id, pin, &task(new, Some("Vendor.Other"))));
+        assert!(!belongs(id, pin, &task(r"c:\apps\discord\phoenix-2.0.101989\helper.exe", None)));
+        assert!(!belongs(id, pin, &task(r"c:\apps\discord\beta\discord.exe", None)));
+        assert!(!belongs(id, pin, &task(r"c:\apps\discordptb\app-1.0.1\discord.exe", None)));
     }
 
     #[test]
