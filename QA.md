@@ -27,6 +27,18 @@ A release passes all of these:
 
 ## Results
 
+### 1.0.2, 2026-12-23
+
+- A window without an app ID joins the pin whose program starts it from a version folder
+  (Discord's `phoenix-2.0.101989\Discord.exe`). Seen on the real dock with Discord: one button.
+- Clippy: 0 warnings. `cargo test`: 35 passed (2 ignored). New: a launcher's pin takes the
+  version it starts.
+- `qa\qa.ps1`: 101 of 101 passed, none skipped. Private memory 57.1 MB, idle CPU 0.00 %, 9
+  threads without the graphics driver's, X1 unchanged. Before the version was raised, two runs
+  stopped in the script's clean-up (it now waits for the stand-ins to exit), and in one of them
+  B13 (the maximized window) failed; it passed in the two full runs since.
+- The README pictures were not made again: the look did not change.
+
 ### 1.0.1, 2026-12-23
 
 - The app is the same as 1.0.0 except for its version number; what changed is `qa\desktop.ps1`,
