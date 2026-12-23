@@ -14,7 +14,7 @@ each screen. It does what the taskbar does, faster, and nothing else.
   right click: Win+X). No Task View button: Win+Tab does that.
 - **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
   tools, sums, a command to run, or carry the search on in Windows' file search or the web.
-  Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
+  Win+S opens it too. Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
 - **Its own control center and calendar.** Windows' Quick Settings and calendar flyouts look
   broken with the taskbar hidden, so Glassbar has its own: Wi-Fi and wired networks (switch
   between them and join a saved or open Wi-Fi network without Settings), Bluetooth,
@@ -34,12 +34,16 @@ each screen. It does what the taskbar does, faster, and nothing else.
   the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
   a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
+- **Part of Windows from the first second.** A sign-in task starts Glassbar with the desktop, not
+  after the other start-up apps. If Windows' Start menu opens all the same (a program run as
+  administrator is in front), the launcher takes its place.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
   the dock is up.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
-  crashes (a guard process restores it). Signing out with Glassbar set to start with Windows
-  leaves the taskbar on auto-hide, so it does not flash up at the next sign-in.
+  keeps crashing (a guard process restores it; after a single crash it starts Glassbar again).
+  Signing out with Glassbar set to start with Windows leaves the taskbar on auto-hide, so it
+  does not flash up at the next sign-in.
 
 ## On purpose, not in Glassbar
 

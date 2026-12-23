@@ -24,7 +24,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 ```
 
 `glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
-`--restore` (gives Windows' taskbar back), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
+`--restore` (gives Windows' taskbar back), `--signin` (a start with Windows: quiet if the dock is up), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
 and `--standin <name> [--aumid <id>] [--tray] [--icon <exe>]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
@@ -57,7 +57,9 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 | `app/src/search.rs` | the launcher's search: apps, Settings pages, tools, sums, run, files, web |
 | `app/src/tray.rs` | the notification area: a `Shell_TrayWnd` window receiving `Shell_NotifyIcon`, forwarded to Explorer |
 | `app/src/taskbar.rs` | hides Windows' taskbar and gives it back; the guard |
-| `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Ctrl+Esc |
+| `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Win+S, Ctrl+Esc |
+| `app/src/startwatch.rs` | Windows' own Start menu opened anyway (`IAppVisibility` events): the launcher takes its place, the hook is set again |
+| `app/assets/signin.ps1` | registers or removes the sign-in task; run only by install, uninstall and the Start with Windows switch |
 | `app/src/status.rs` | network, volume (set, mute), battery, clock; notifications |
 | `app/src/platform.rs` | focus, shell execute, shortcuts, synthetic keys, clipboard, power |
 | `app/src/install.rs` | install, start with Windows, Start menu shortcut, Installed apps entry, uninstall |
@@ -84,6 +86,10 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 - **Always give the taskbar back.** `taskbar::hide` writes the earlier state to
   `taskbar.txt` before changing anything; `restore` runs on quit, `--restore`, uninstall and
   from the guard. Never hide Explorer's windows any other way.
+- **Start-up order.** Keyboard hook, guard, then hiding the taskbar, then everything slow. The
+  sign-in task can start Glassbar before Explorer has a taskbar: `taskbar::wait`. Anything tied
+  to Explorer's process is set again when `TaskbarCreated` says it restarted.
+- **PowerShell never runs while the dock is in use**, only to set the sign-in task up or remove it.
 - **The tray is borrowed, not taken.** Every `Shell_NotifyIcon` message is also forwarded to
   Explorer's tray, so quitting loses nothing.
 - **Draw only when something changed** (`dirty` flags, `WM_DRAW` posted once). No timers that

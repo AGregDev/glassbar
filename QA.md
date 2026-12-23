@@ -17,14 +17,32 @@ A release passes all of these:
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
    on a locked, sleeping or unattended PC they are skipped. Run it from a window at the desk
    to cover them.
-4. `qa\desktop.ps1` on the installed build, at the desk (K1–K11): Windows' taskbar hidden
+4. `qa\desktop.ps1` on the installed build, at the desk (K1–K17): Windows' taskbar hidden
    while Glassbar runs, maximized windows use the whole screen with auto-hide (or stop above
    the dock without it), tray icons come to Glassbar,
    Win opens the launcher with the keyboard, Esc closes it, Win+E still opens File Explorer,
-   the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
+   the launcher replaces Windows' Start menu when that opens anyway, the sign-in task, a second
+   start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
 
 ## Results
+
+### 1.0.0, 2026-12-23
+
+- Clippy: 0 warnings. `cargo test`: 34 passed (2 ignored). New: only a crash starts Glassbar
+  again; Win+S opens the launcher and Win+Shift+S passes.
+- `qa\qa.ps1`: 101 of 101 passed, none skipped. Private memory 56.9 MB, idle CPU 0.00 %, X1
+  unchanged (it now covers the sign-in task). Two checks changed. F3 no longer counts the graphics
+  driver's own threads (13 of 22 here; 0.3.8 has as many): 9 are left, limit 10 (was 16 with the
+  driver's). S2 waits for the dock's window: it was looked for before it was made.
+- `qa\desktop.ps1` on the installed 1.0.0: 17 of 17. New: K12 (the launcher takes the place of
+  Windows' Start), K13 and K14 (the sign-in task, a second start), K15 (back after a crash), K16
+  (Esc goes back to the program in front), K17 (Win+S).
+- A real sign-in: the task started Glassbar in the same second as Explorer (0.3.8: 3.2 s later).
+- Explorer restarted by hand: its taskbar showed for about 0.5 s, then stayed hidden, also when
+  shown again by force; the tray and the Start watch carried on.
+- Not covered: a program run as administrator in front (K12 stands in for it, with a key the hook
+  lets by). Win+S there still opens Windows' search.
 
 ### 0.3.8, 2026-12-17
 

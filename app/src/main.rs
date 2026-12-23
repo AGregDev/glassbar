@@ -2,8 +2,9 @@
 //!
 //! One executable, several modes: the dock itself; `Glassbar-Setup-*.exe` (any name with
 //! "setup") installs; `--uninstall`, `--restore` (gives Windows' taskbar back), `--guard <pid>`
-//! (gives it back if the dock ends without doing so), `--scan <cache>` (the Start menu, in a
-//! child process), and for QA runs `--qa` and `--standin <name>` (a made-up program window).
+//! (gives it back if the dock ends without doing so, or starts it again after a crash),
+//! `--signin` (a start with Windows: ends quietly if the dock is already up), `--scan <cache>`
+//! (the Start menu, in a child process), and for QA runs `--qa` and `--standin <name>` (a made-up program window).
 
 #![windows_subsystem = "windows"]
 
@@ -22,6 +23,7 @@ mod panels;
 mod platform;
 mod search;
 mod startmenu;
+mod startwatch;
 mod status;
 mod store;
 mod taskbar;
@@ -96,6 +98,7 @@ const T_PANEL: usize = 9;
 const T_SLIDE: usize = 10;
 const T_BEHIND: usize = 11;
 const T_EDGE: usize = 12;
+const T_START: usize = 13;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -117,6 +120,15 @@ thread_local! {
     static FIRST_FRAME: Cell<bool> = const { Cell::new(false) };
     /// Since when the pointer has rested at the bottom edge under a hidden dock (ms; < 0: not).
     static EDGE_SINCE: Cell<f64> = const { Cell::new(-1.0) };
+    /// How often the edge is looked at now (ms).
+    static EDGE_EVERY: Cell<u32> = const { Cell::new(0) };
+    /// `T_STATUS` runs: a dock is up.
+    static STATUS_ON: Cell<bool> = const { Cell::new(false) };
+    /// The hook on Explorer showing its taskbar (`watch_taskbar`).
+    static SHOW_HOOK: Cell<isize> = const { Cell::new(0) };
+    /// Steps taken to put the launcher in Start's place (`T_START`).
+    static START_STEP: Cell<u32> = const { Cell::new(0) };
+    static START_WATCH: RefCell<Option<startwatch::Watch>> = const { RefCell::new(None) };
     /// Our messages that came while the app was busy, posted again when it is free.
     static HELD: std::cell::RefCell<Vec<(isize, u32, usize, isize)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -641,9 +653,20 @@ fn make_bars(app: &mut App) {
 pub fn watch_edge(main: HWND, on: bool) {
     if on {
         set_timer(main, T_EDGE, 50);
+        EDGE_EVERY.set(50);
     } else {
         kill_timer(main, T_EDGE);
     }
+}
+
+/// Reads the network, volume, battery and clock every two seconds while a dock is up, and not
+/// while all are hidden. True when that starts now: they may be out of date.
+pub fn watch_status(main: HWND) -> bool {
+    if STATUS_ON.replace(true) {
+        return false;
+    }
+    set_timer(main, T_STATUS, 2000);
+    true
 }
 
 /// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
@@ -660,12 +683,21 @@ pub fn reserve(hwnd: HWND, screen: &glass::Screen, on: bool) {
 /// Auto-hide: the pointer resting at the bottom edge under a hidden dock for 150 ms brings it out.
 /// The strip along the edge does it at once, but another program's topmost window can end up above
 /// the strip (Sofa and games re-assert topmost when they come forward): looking at the pointer
-/// itself works whatever is stacked there. Twenty quick looks a second, no drawing.
+/// itself works whatever is stacked there. Twenty quick looks a second while the pointer is in the
+/// lower quarter of a screen, five while it is anywhere else; no drawing.
 fn edge_poll(app: &mut App) {
     let mut p = POINT::default();
     // SAFETY: reads the pointer position into a local.
     if unsafe { GetCursorPos(&mut p) }.is_err() {
         return;
+    }
+    let near = app.bars.iter().any(|b| {
+        let a = b.screen.area;
+        p.x >= a.left && p.x < a.right && p.y < a.bottom && p.y >= a.bottom - (a.bottom - a.top) / 4
+    });
+    let every = if near { 50 } else { 200 };
+    if EDGE_EVERY.replace(every) != every {
+        set_timer(app.main, T_EDGE, every);
     }
     let under = app.bars.iter().position(|b| {
         let a = b.screen.area;
@@ -820,6 +852,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 EXPLORER.with(|c| c.set(now_tray));
                 log("explorer restarted");
                 taskbar::hide(&app.data);
+                // Both watches belonged to the Explorer that is gone.
+                watch_taskbar();
+                watch_start(app.main);
                 hide_taskbar_later(app.main.0 as isize);
                 tray::explorer_restarted();
                 tray::announce();
@@ -839,7 +874,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     kill_timer(app.main, T_REFRESH);
                     app.windows_changed();
                 }
-                T_STATUS => app.status_tick(),
+                T_STATUS => {
+                    // Every dock away: nobody sees the clock or the icons.
+                    if app.bars.iter().all(|b| b.shown <= 0.0) {
+                        kill_timer(app.main, T_STATUS);
+                        STATUS_ON.set(false);
+                    } else {
+                        app.status_tick();
+                    }
+                }
                 T_HOVER => {
                     kill_timer(app.main, T_HOVER);
                     if let Some((bar, spot)) = app.hover {
@@ -901,6 +944,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     }
                 }
                 T_EDGE => edge_poll(app),
+                T_START => {
+                    let n = START_STEP.get() + 1;
+                    START_STEP.set(n);
+                    let up = START_WATCH.with_borrow(|w| w.as_ref().is_some_and(startwatch::Watch::shown));
+                    if !app.start_step(n, up) {
+                        kill_timer(app.main, T_START);
+                    }
+                }
                 T_BEHIND => {
                     if !poll_behind(app) {
                         kill_timer(app.main, T_BEHIND);
@@ -999,6 +1050,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         winkey::WM_WINKEY | WM_QA_WIN | WM_SECOND => {
             app.toggle_launcher(None);
             qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        startwatch::WM_START_SHOWN => {
+            winkey::rearm();
+            if app.start_shown() {
+                START_STEP.set(0);
+                set_timer(app.main, T_START, 40);
+            }
             Some(LRESULT(0))
         }
         pad::WM_PAD => {
@@ -1537,16 +1596,39 @@ fn hook_events(qa: bool) {
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(win_event), 0, 0, flags);
         SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(win_event), 0, 0, flags);
         SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(win_event), 0, 0, flags);
-        if !qa {
-            // Explorer showing its taskbar again: only Explorer's own windows are watched.
-            let tray = tray::explorer_tray();
-            if tray != 0 {
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(HWND(tray as *mut _), Some(&mut pid));
-                SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT);
-            }
+    }
+    if !qa {
+        watch_taskbar();
+    }
+}
+
+/// Watches for Explorer showing its taskbar again: only Explorer's own windows. Called again when
+/// Explorer restarts, for the new one.
+fn watch_taskbar() {
+    // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
+    // removed with the handle it gave.
+    unsafe {
+        let old = SHOW_HOOK.replace(0);
+        if old != 0 {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(old as *mut _));
+        }
+        let tray = tray::explorer_tray();
+        if tray != 0 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(HWND(tray as *mut _), Some(&mut pid));
+            let h = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT);
+            SHOW_HOOK.set(h.0 as isize);
         }
     }
+}
+
+/// Watches for Windows' Start menu opening (`startwatch`).
+fn watch_start(main: HWND) {
+    let watch = startwatch::Watch::new(main.0 as isize);
+    if let Err(e) = &watch {
+        log(&format!("startwatch: {e}"));
+    }
+    START_WATCH.set(watch.ok());
 }
 
 // ---------- Modes ----------
@@ -1749,16 +1831,40 @@ fn main() -> std::process::ExitCode {
             }
         }
     }
-    match run(qa_run, has("--log")) {
+    let signin = has("--signin");
+    if signin && install::switched_off() {
+        // Switched off in Task Manager's start-up list: Windows' taskbar stays as it was.
+        taskbar::restore(&store::data_dir());
+        return std::process::ExitCode::SUCCESS;
+    }
+    match run(qa_run, has("--log"), signin) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
             log(&format!("error: {e}"));
+            if !qa_run {
+                taskbar::restore(&store::data_dir());
+            }
             std::process::ExitCode::FAILURE
         }
     }
 }
 
-fn run(qa: bool, log_on: bool) -> Result<()> {
+/// The graphics. This early at sign-in the driver may not be ready: tried again for five seconds.
+fn make_gfx(main: HWND, qa: bool) -> Result<gfx::Gfx> {
+    let mut tries = if qa { 0 } else { 20 };
+    loop {
+        match gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2")) {
+            Err(e) if tries > 0 => {
+                log(&format!("graphics not ready: {e}"));
+                tries -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            r => return r,
+        }
+    }
+}
+
+fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let data = if qa { std::env::temp_dir().join("glassbar-qa") } else { store::data_dir() };
     let cache = if qa { data.join("cache") } else { std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("glassbar").join("cache") };
     let _ = std::fs::create_dir_all(&cache);
@@ -1770,28 +1876,42 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     }
     log(&format!("Glassbar {VERSION}{}", if qa { " (QA)" } else { "" }));
     let c = classes(qa);
-    // One Glassbar at a time: a second start opens the first one's launcher.
+    // One Glassbar at a time: a second start opens the first one's launcher (not at sign-in, where
+    // the task and the Run key both start it).
     // SAFETY: a named mutex owned until the process ends.
     let _mutex = unsafe {
         let m = windows::Win32::System::Threading::CreateMutexW(None, true, if qa { w!("Local\\GlassbarQA") } else { w!("Local\\Glassbar") })?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Ok(h) = FindWindowW(c.main, None) {
+            if !signin && let Ok(h) = FindWindowW(c.main, None) {
                 let _ = PostMessageW(Some(h), WM_SECOND, WPARAM(0), LPARAM(0));
             }
             return Ok(());
         }
         m
     };
-    // Hide Windows' taskbar first, before anything slower: at sign-in it is on screen until now.
-    if !qa {
-        taskbar::hide(&data);
-    }
     for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, false)] {
         register(class, Some(wndproc), dbl);
     }
     register(c.tray, Some(tray::host_proc), false);
     let main = create(c.main, WS_EX_TOOLWINDOW, w!("Glassbar"));
     MAIN.store(main.0 as isize, Ordering::SeqCst);
+    // First, before anything slower: the Windows key (a press now waits in the queue until the
+    // launcher can open), the guard, and Windows' taskbar, on screen until now. The guard comes
+    // before the hiding: should the rest fail, it gives the taskbar back.
+    let mut winkey_thread = None;
+    let mut hidden = false;
+    if !qa {
+        winkey_thread = winkey::start(main.0 as isize);
+        use std::os::windows::process::CommandExt;
+        let exe = std::env::current_exe().unwrap_or_default();
+        let guard = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
+        if let (Ok(g), Ok(mut slot)) = (guard, GUARD.lock()) {
+            *slot = Some(g);
+        }
+        hidden = !taskbar::windows().is_empty();
+        taskbar::hide(&data);
+        log("keyboard, guard and taskbar taken");
+    }
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
@@ -1804,7 +1924,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
             let _ = SetWindowDisplayAffinity(popup, WDA_EXCLUDEFROMCAPTURE);
         }
     }
-    let gfx = gfx::Gfx::new(main, include_bytes!("../assets/fonts/figtree.woff2"))?;
+    let gfx = make_gfx(main, qa)?;
     let store = store::Store::open(&data);
     let entries = if qa { apps::only_built_in(apps::load_entries(&cache)) } else { apps::load_entries(&cache) };
     apps::drop_old_icons(&cache);
@@ -1876,22 +1996,20 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         }
     }
     if !qa && app.store.flag("launchAtLogin") != install::autostart() && install::installed_exe().exists() {
-        install::set_autostart(app.store.flag("launchAtLogin"));
+        let on = app.store.flag("launchAtLogin");
+        std::thread::spawn(move || install::set_autostart(on));
+    }
+    // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
+    // must come after it, and there is nothing to hide until then.
+    if !qa && !hidden {
+        log(&format!("waited for Explorer's taskbar: {}", taskbar::wait(std::time::Duration::from_secs(30))));
+        taskbar::hide(&data);
     }
     // Take over from Windows' taskbar (never in a QA run).
     let tray_host = create(c.tray, WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!(""));
-    let mut winkey_thread = None;
     if !qa {
         hide_taskbar_later(main.0 as isize);
         EXPLORER.with(|e| e.set(tray::explorer_tray()));
-        // The guard gives the taskbar back if this process ends without doing so.
-        use std::os::windows::process::CommandExt;
-        let exe = std::env::current_exe().unwrap_or_default();
-        let guard = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
-        if let (Ok(g), Ok(mut slot)) = (guard, GUARD.lock()) {
-            *slot = Some(g);
-        }
-        winkey_thread = winkey::start(main.0 as isize);
         pad::start(main.0 as isize);
     }
     tray::start(tray_host.0 as isize, main.0 as isize, WM_TRAY, qa);
@@ -1906,8 +2024,9 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
     app.windows_changed();
     make_bars(&mut app);
     app.tray_changed();
-    set_timer(main, T_STATUS, 2000);
+    watch_status(main);
     if !qa {
+        watch_start(main);
         set_timer(main, T_RAISE, 10_000);
     }
     trim_soon(main);
@@ -1934,6 +2053,7 @@ fn run(qa: bool, log_on: bool) -> Result<()> {
         }
         view::drop_thumbnails(&mut app.popup);
     }
+    START_WATCH.set(None);
     winkey::stop();
     if let Some(t) = winkey_thread {
         let _ = t.join();

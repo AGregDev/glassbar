@@ -2,8 +2,8 @@
 .SYNOPSIS
   Checks the installed Glassbar on the real, unlocked desktop: what the QA run (qa.ps1) must
   leave alone. Windows' taskbar is hidden while Glassbar runs and given back when it quits or
-  is killed; maximized windows stop above the dock; the notification area is Glassbar's; the
-  Windows key opens the launcher and Win+E still opens File Explorer. Glassbar is running again
+  is killed, and Glassbar comes back by itself after a crash; maximized windows stop above the dock; the notification area is Glassbar's; the
+  Windows key opens the launcher, also when Windows' Start opened, and Win+E still opens File Explorer. Glassbar is running again
   at the end. Writes shots\desktop.txt. Exit code 0 = all pass.
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1
@@ -25,6 +25,9 @@ public static class DeskWin {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] public static extern bool TerminateProcess(IntPtr h, uint code);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 '@
@@ -39,6 +42,14 @@ function Check([string]$name, $ok, [string]$detail = '') {
   if (-not $ok) { $script:fails++ }
 }
 $null_ = [NullString]::Value
+# Whether Windows' own Start menu is on screen.
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+[ComImport, Guid("2246EA2D-CAEA-4444-A3C4-6DE827E44313"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface IAppVis { int GetAppVisibilityOnMonitor(IntPtr m, out int mode); [PreserveSig] int IsLauncherVisible(out bool v); }
+[ComImport, Guid("7E5FE3D9-985F-4908-91F9-EE19F9FD1514")] public class AppVis {}
+public static class StartMenu { static IAppVis a = (IAppVis)new AppVis(); public static bool Shown() { bool v; a.IsLauncherVisible(out v); return v; } }
+'@
 function Win([string]$class) { [DeskWin]::FindWindow($class, $null_) }
 function Owner([IntPtr]$h) { $p = 0; [DeskWin]::GetWindowThreadProcessId($h, [ref]$p) | Out-Null; $p }
 function Glassbar { Get-Process Glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } }
@@ -65,10 +76,10 @@ function Start-Glassbar {
   Wait-Until { (Win 'GlassbarBar') -ne [IntPtr]::Zero } 6000 | Out-Null
   Start-Sleep -Milliseconds 800
 }
-function Press([byte[]]$keys) {
-  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+function Press([byte[]]$keys, [UIntPtr]$mark = [UIntPtr]::Zero) {
+  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 0, $mark); Start-Sleep -Milliseconds 30 }
   [array]::Reverse($keys)
-  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 2, [UIntPtr]::Zero); Start-Sleep -Milliseconds 30 }
+  foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 2, $mark); Start-Sleep -Milliseconds 30 }
 }
 
 if (-not (Test-Path $Exe)) { Write-Host "FAIL  Glassbar is not installed ($Exe)"; exit 1 }
@@ -101,12 +112,51 @@ $focus = [DeskWin]::GetForegroundWindow() -eq (Win 'GlassbarLauncher')
 Check 'K4 the Windows key opens the launcher, ready to type' ($open -and $focus)
 Press @(0x1B)
 Check 'K5 Esc closes it' (Wait-Until { -not [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')) } 1500)
+Press @(0x5B, 0x53)
+$open = Wait-Until { [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')) } 1500
+Start-Sleep -Milliseconds 700   # Windows' search would be up by now
+Check 'K17 Win+S opens the launcher, not Windows'' search' ($open -and [DeskWin]::GetForegroundWindow() -eq (Win 'GlassbarLauncher'))
+Press @(0x1B)
+Start-Sleep -Milliseconds 400
 $before = @(Get-Process explorer | ForEach-Object { $_.MainWindowHandle })
 $cab = @((New-Object -ComObject Shell.Application).Windows()).Count
 Press @(0x5B, 0x45)
 $more = Wait-Until { @((New-Object -ComObject Shell.Application).Windows()).Count -gt $cab } 5000
 Check 'K6 Win+E still opens File Explorer' $more
 if ($more) { @((New-Object -ComObject Shell.Application).Windows()) | Select-Object -Last 1 | ForEach-Object { $_.Quit() } }
+
+# A Windows key the hook lets by (marked as Glassbar's own), as when a program run as
+# administrator is in front: Windows opens Start, and the launcher takes its place.
+Start-Sleep -Milliseconds 1200
+$app = [DeskWin]::GetForegroundWindow()
+Press @(0x5B) ([UIntPtr]::new([uint32]0x6C617373))
+$swapped = Wait-Until { [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')) -and -not [StartMenu]::Shown() } 2500
+Start-Sleep -Milliseconds 500
+Check 'K12 Windows'' Start menu opened anyway: the launcher takes its place' ($swapped -and -not [StartMenu]::Shown() -and [DeskWin]::GetForegroundWindow() -eq (Win 'GlassbarLauncher'))
+Press @(0x1B)
+Check 'K16 Esc then goes back to the program that was in front' (Wait-Until { [DeskWin]::GetForegroundWindow() -eq $app } 1500)
+
+$task = Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue
+$login = (Get-Content (Join-Path $env:APPDATA 'glassbar\glassbar.json') -Raw | ConvertFrom-Json).settings.launchAtLogin
+if ($login) {
+  Check 'K13 a sign-in task starts Glassbar, at normal priority' ($task -and $task.State -ne 'Disabled' -and $task.Settings.Priority -eq 4 -and $task.Actions[0].Execute.Trim('"') -eq $Exe)
+} else {
+  Check 'K13 no sign-in task with Start with Windows off' (-not $task)
+}
+Start-Process $Exe -ArgumentList '--signin'
+Start-Sleep -Milliseconds 1000
+Check 'K14 a second start at sign-in ends quietly' (@(Glassbar).Count -eq 2 -and -not [DeskWin]::IsWindowVisible((Win 'GlassbarLauncher')))
+
+# Crashed after running for a minute: the guard starts it again, the taskbar stays hidden.
+$pid_ = Owner (Win 'Glassbar')
+$left = 63 - ((Get-Date) - (Get-Process -Id $pid_).StartTime).TotalSeconds
+if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
+$p = [DeskWin]::OpenProcess(1, $false, $pid_)
+[DeskWin]::TerminateProcess($p, [uint32]3221225477) | Out-Null
+[DeskWin]::CloseHandle($p) | Out-Null
+$back = Wait-Until { $w = Win 'Glassbar'; $w -ne [IntPtr]::Zero -and (Owner $w) -ne $pid_ -and (Win 'GlassbarBar') -ne [IntPtr]::Zero } 8000
+Start-Sleep -Milliseconds 7000   # the old guard has looked once more by now
+Check 'K15 crashed, Glassbar comes back by itself, the taskbar still hidden' ($back -and (Glassbar) -and -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
 
 # Killed: the guard gives the taskbar back.
 # Only the dock's process: the guard (the same exe) must live on.
