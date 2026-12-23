@@ -54,6 +54,19 @@ fn set_state(tray: HWND, s: u32) {
     }
 }
 
+/// Waits until Explorer's taskbar exists, at most `limit`: at sign-in Glassbar can start before
+/// it. False when it never came.
+pub fn wait(limit: std::time::Duration) -> bool {
+    let from = std::time::Instant::now();
+    while windows().is_empty() {
+        if from.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    true
+}
+
 /// Hides the taskbar, keeping its auto-hide setting in `data\taskbar.txt` (only the first time:
 /// a file already there holds the setting from before Glassbar).
 pub fn hide(data: &Path) {
@@ -105,20 +118,54 @@ pub fn restore(data: &Path) {
     crate::tray::announce();
 }
 
-/// `--guard <pid>`: waits for Glassbar's process to end, then gives the taskbar back unless a
-/// new Glassbar took over (an update, a restart).
+/// Whether a program that ended with this code crashed, rather than quit (0), failed to start (1)
+/// or was ended by someone: Task Manager and taskkill give 1, Stop-Process gives -1.
+fn crashed(code: u32) -> bool {
+    // 101: a Rust panic. 0xC...: Windows' own errors, but not Ctrl+C or signing out.
+    code == 101 || (code >= 0xC000_0000 && !matches!(code, 0xFFFF_FFFF | 0xC000_013A | 0xC000_0142))
+}
+
+/// `--guard <pid>`: waits for Glassbar's process to end. After a crash it starts Glassbar again,
+/// with the taskbar still hidden (not when it crashed within a minute: it would go on crashing).
+/// Otherwise it gives the taskbar back, unless a new Glassbar took over (an update, a restart).
 pub fn guard(pid: u32, data: &Path, main_class: PCWSTR) {
-    use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    // SAFETY: a wait-only handle, closed after the wait.
+    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    let from = std::time::Instant::now();
+    let mut code = 0u32;
+    // SAFETY: a handle to wait on and read the exit code from, closed after that.
     unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return };
+        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
         WaitForSingleObject(p, INFINITE);
+        let _ = GetExitCodeProcess(p, &mut code);
         let _ = CloseHandle(p);
+    }
+    if crashed(code)
+        && from.elapsed().as_secs() >= 60
+        && let Ok(exe) = std::env::current_exe()
+        && std::process::Command::new(exe).arg("--signin").spawn().is_ok()
+    {
+        // The new one has its own guard. This one looks once more, in case it could not start.
+        std::thread::sleep(std::time::Duration::from_secs(5));
     }
     std::thread::sleep(std::time::Duration::from_millis(800));
     // SAFETY: a plain lookup.
     let taken_over = unsafe { FindWindowW(main_class, None) }.is_ok_and(|h| !h.is_invalid());
     if !taken_over {
         restore(data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crashed;
+
+    #[test]
+    fn only_a_crash_starts_glassbar_again() {
+        for code in [101, 0xC000_0005, 0xC000_0409] {
+            assert!(crashed(code), "{code:#x}");
+        }
+        for code in [0, 1, 0xFFFF_FFFF, 0xC000_013A, 0xC000_0142, 0x4001_0004] {
+            assert!(!crashed(code), "{code:#x}");
+        }
     }
 }

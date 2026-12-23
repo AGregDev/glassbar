@@ -30,6 +30,22 @@ public static class QaWin {
 }
 '@
 
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class QaThread {
+  [DllImport("kernel32.dll")] static extern IntPtr OpenThread(uint access, bool inherit, uint id);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+  [DllImport("ntdll.dll")] static extern int NtQueryInformationThread(IntPtr h, int what, out IntPtr value, int size, IntPtr got);
+  // Where a thread started (ThreadQuerySetWin32StartAddress); 0 when it is gone.
+  public static long Start(int id) {
+    IntPtr h = OpenThread(0x40, false, (uint)id), a = IntPtr.Zero;
+    if (h == IntPtr.Zero) return 0;
+    NtQueryInformationThread(h, 9, out a, IntPtr.Size, IntPtr.Zero); CloseHandle(h);
+    return a.ToInt64();
+  }
+}
+'@
+
 if (-not $NoBuild) {
   $env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
   $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
@@ -81,6 +97,7 @@ function Fingerprint {
   $parts += 'held=' + (Test-Path (Join-Path $env:APPDATA 'glassbar\taskbar.txt'))
   $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
   if ($run) { $parts += 'run=' + (($run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
+  $parts += 'task=' + [bool](Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue)
   $parts += 'link=' + (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Glassbar.lnk'))
   $parts += 'uninstall=' + (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glassbar')
   $tray = [QaWin]::FindWindow('Shell_TrayWnd', [NullString]::Value)
@@ -171,7 +188,8 @@ function Start-Qa {
   $p = Start-Process $Exe -ArgumentList '--qa' -PassThru
   for ($i = 0; $i -lt 50; $i++) {
     $script:main = [QaWin]::FindWindow('GlassbarQA', [NullString]::Value)
-    if ($script:main -ne [IntPtr]::Zero) { break }
+    # The dock is the last window made, a moment after the main one.
+    if ($script:main -ne [IntPtr]::Zero -and [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value) -ne [IntPtr]::Zero) { break }
     Start-Sleep -Milliseconds 100
   }
   $script:bar = [QaWin]::FindWindow('GlassbarBarQA', [NullString]::Value)
@@ -596,7 +614,11 @@ $idle = ($app.TotalProcessorTime.TotalMilliseconds - $cpu0) / 5000 * 100 / [Envi
 $mb = [math]::Round($app.PrivateMemorySize64 / 1MB, 1)
 Check 'F1 private memory under 60 MB' ($mb -lt 60) "$mb MB"
 Check 'F2 idle CPU under 0.5 %' ($idle -lt 0.5) ("{0:N2} %" -f $idle)
-Check 'F3 threads' ($app.Threads.Count -le 16) "$($app.Threads.Count)"
+# The graphics driver keeps a pool of threads in every program that draws, as many as it likes:
+# they are told apart by the module they started in, and not counted.
+$drivers = @($app.Modules | Where-Object { $_.FileName -like '*\DriverStore\*' } | ForEach-Object { , @($_.BaseAddress.ToInt64(), ($_.BaseAddress.ToInt64() + $_.ModuleMemorySize)) })
+$own = @($app.Threads | Where-Object { $a = [QaThread]::Start($_.Id); -not ($drivers | Where-Object { $a -ge $_[0] -and $a -lt $_[1] }) }).Count
+Check 'F3 threads, without the graphics driver''s' ($own -le 10) "$own, $($app.Threads.Count) with them"
 
 # ---------------------------------------------------------------- quitting
 Mark; Main-Post $M.Click $Spot.Clock $Press.Right

@@ -5,20 +5,21 @@
 //!   keeps the Start menu shut (the way AutoHotkey masks it).
 //! - Win + a number (1 to 9, 0) starts or switches to that dock button, as on the taskbar.
 //!   The number never reaches Windows (its hidden taskbar's pins are not Glassbar's).
-//! - Ctrl+Esc opens the launcher too.
+//! - Ctrl+Esc and Win+S open the launcher too, in place of Windows' Start and search. Win+S with
+//!   Shift, Ctrl or Alt is not that: Win+Shift+S stays Windows' screenshot.
 //! - Every other Win combination (Win+E, Win+R, Win+D, Win+Shift+S, Win+Tab, Win+arrows, ...)
 //!   passes through untouched.
 //!
 //! The hook only posts messages to the UI thread: it must answer Windows within a few hundred
 //! milliseconds, whatever the UI is doing. Input Glassbar sends itself (`GLASSBAR_MARK`) passes
 //! untouched. Windows does not call the hook for keys going to a program run as administrator;
-//! there the Start menu opens as usual.
+//! there the Start menu opens, and `startwatch` puts the launcher in its place.
 
 use crate::platform::GLASSBAR_MARK;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -35,6 +36,13 @@ static OTHER: AtomicBool = AtomicBool::new(false);
 /// A Win + number the dock took was pressed while Win was down.
 static TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// Posted to the hook's thread: set the hook again.
+const REARM: u32 = 0x8000 + 1;
+
+/// The S of a Win+S the launcher took is still down.
+static S_TAKEN: AtomicBool = AtomicBool::new(false);
+
+const S: u16 = 0x53;
 const MASK_KEY: u16 = 0xE8;
 
 /// What the hook does with a key event, kept apart from the hook so it can be tested.
@@ -47,8 +55,12 @@ pub enum Verdict {
     Take(u32),
 }
 
-/// The hook's decision for a key going down or up, given whether Ctrl is held.
-pub fn decide(vk: u16, down: bool, ctrl: bool) -> Verdict {
+/// The hook's decision for a key going down or up, given whether Ctrl, and
+/// Shift or Alt, are held.
+pub fn decide(vk: u16, down: bool, ctrl: bool, shift_alt: bool) -> Verdict {
+    if vk == S && !down && S_TAKEN.swap(false, Ordering::SeqCst) {
+        return Verdict::Take(0);
+    }
     let win = vk == VK_LWIN.0 || vk == VK_RWIN.0;
     if win {
         if down {
@@ -78,6 +90,11 @@ pub fn decide(vk: u16, down: bool, ctrl: bool) -> Verdict {
                 return Verdict::Take(n);
             }
             return Verdict::Take(0);
+        }
+        if vk == S && down && !ctrl && !shift_alt {
+            TAKEN.store(true, Ordering::SeqCst);
+            // Once, however long it is held.
+            return Verdict::Take(if S_TAKEN.swap(true, Ordering::SeqCst) { 0 } else { 100 });
         }
         if down && !matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5) {
             OTHER.store(true, Ordering::SeqCst);
@@ -112,8 +129,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if k.dwExtraInfo != GLASSBAR_MARK {
             let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             // SAFETY: a plain read of the key state.
-            let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
-            match decide(k.vkCode as u16, down, ctrl) {
+            let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
+            match decide(k.vkCode as u16, down, held(VK_CONTROL), held(VK_SHIFT) || held(VK_MENU)) {
                 Verdict::Pass => {}
                 Verdict::MaskThenPass { launcher } => {
                     mask();
@@ -148,12 +165,23 @@ pub fn start(target: isize) -> Option<std::thread::JoinHandle<()>> {
             unsafe {
                 THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
                 let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-                let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0) else {
+                // Windows drops a hook that answers late, so its thread goes ahead of others.
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                let Ok(mut h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0) else {
                     crate::log("winkey: the keyboard hook could not be set");
                     return;
                 };
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    if msg.message == REARM {
+                        let _ = UnhookWindowsHookEx(h);
+                        WIN_DOWN.store(false, Ordering::SeqCst);
+                        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0) {
+                            Ok(again) => h = again,
+                            Err(_) => crate::log("winkey: the keyboard hook could not be set again"),
+                        }
+                        continue;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
@@ -161,6 +189,17 @@ pub fn start(target: isize) -> Option<std::thread::JoinHandle<()>> {
             }
         })
         .ok()
+}
+
+/// Sets the hook again: Windows removes one that answered too late without saying so.
+pub fn rearm() {
+    let id = THREAD.load(Ordering::SeqCst);
+    if id != 0 {
+        // SAFETY: posting to the hook's own thread.
+        unsafe {
+            let _ = PostThreadMessageW(id, REARM, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 /// Ends the hook's thread.
@@ -186,32 +225,45 @@ mod tests {
     #[test]
     fn the_windows_key_alone_opens_the_launcher_and_combinations_pass() {
         // Win alone: the launcher, with the Start menu masked.
-        assert_eq!(decide(WIN, true, false), Verdict::Pass);
-        assert_eq!(decide(WIN, true, false), Verdict::Pass, "the key repeating while held");
-        assert_eq!(decide(WIN, false, false), Verdict::MaskThenPass { launcher: true });
+        assert_eq!(decide(WIN, true, false, false), Verdict::Pass);
+        assert_eq!(decide(WIN, true, false, false), Verdict::Pass, "the key repeating while held");
+        assert_eq!(decide(WIN, false, false, false), Verdict::MaskThenPass { launcher: true });
         // Win+E: Windows' own shortcut, nothing masked.
-        decide(WIN, true, false);
-        assert_eq!(decide(E, true, false), Verdict::Pass);
-        assert_eq!(decide(E, false, false), Verdict::Pass);
-        assert_eq!(decide(WIN, false, false), Verdict::Pass);
+        decide(WIN, true, false, false);
+        assert_eq!(decide(E, true, false, false), Verdict::Pass);
+        assert_eq!(decide(E, false, false, false), Verdict::Pass);
+        assert_eq!(decide(WIN, false, false, false), Verdict::Pass);
         // Win+Shift alone (a modifier) still counts as Win alone.
-        decide(WIN, true, false);
-        decide(SHIFT, true, false);
-        decide(SHIFT, false, false);
-        assert_eq!(decide(WIN, false, false), Verdict::MaskThenPass { launcher: true });
+        decide(WIN, true, false, false);
+        decide(SHIFT, true, false, false);
+        decide(SHIFT, false, false, false);
+        assert_eq!(decide(WIN, false, false, false), Verdict::MaskThenPass { launcher: true });
         // Win+3: the dock's third button; Windows never sees the 3, and Start stays shut
         // without the launcher opening.
-        decide(WIN, true, false);
-        assert_eq!(decide(0x33, true, false), Verdict::Take(3));
-        assert_eq!(decide(0x33, false, false), Verdict::Take(0));
-        assert_eq!(decide(0x30, true, false), Verdict::Take(10));
-        assert_eq!(decide(WIN, false, false), Verdict::MaskThenPass { launcher: false });
+        decide(WIN, true, false, false);
+        assert_eq!(decide(0x33, true, false, false), Verdict::Take(3));
+        assert_eq!(decide(0x33, false, false, false), Verdict::Take(0));
+        assert_eq!(decide(0x30, true, false, false), Verdict::Take(10));
+        assert_eq!(decide(WIN, false, false, false), Verdict::MaskThenPass { launcher: false });
         // Numbers without Win, and a stray Win key-up.
-        assert_eq!(decide(0x33, true, false), Verdict::Pass);
-        assert_eq!(decide(WIN, false, false), Verdict::Pass);
+        assert_eq!(decide(0x33, true, false, false), Verdict::Pass);
+        assert_eq!(decide(WIN, false, false, false), Verdict::Pass);
+        // Win+S opens the launcher once while held, and Windows never sees the S.
+        decide(WIN, true, false, false);
+        assert_eq!(decide(S, true, false, false), Verdict::Take(100));
+        assert_eq!(decide(S, true, false, false), Verdict::Take(0), "the key repeating");
+        assert_eq!(decide(S, false, false, false), Verdict::Take(0));
+        assert_eq!(decide(WIN, false, false, false), Verdict::MaskThenPass { launcher: false });
+        // Win+Shift+S is Windows' screenshot; S alone is a letter.
+        decide(WIN, true, false, false);
+        assert_eq!(decide(S, true, false, true), Verdict::Pass);
+        assert_eq!(decide(S, false, false, true), Verdict::Pass);
+        assert_eq!(decide(WIN, false, false, false), Verdict::Pass);
+        assert_eq!(decide(S, true, false, false), Verdict::Pass);
+        assert_eq!(decide(S, false, false, false), Verdict::Pass);
         // Ctrl+Esc opens the launcher; Esc alone passes.
-        assert_eq!(decide(0x1B, true, true), Verdict::Take(100));
-        assert_eq!(decide(0x1B, false, true), Verdict::Take(0));
-        assert_eq!(decide(0x1B, true, false), Verdict::Pass);
+        assert_eq!(decide(0x1B, true, true, false), Verdict::Take(100));
+        assert_eq!(decide(0x1B, false, true, false), Verdict::Take(0));
+        assert_eq!(decide(0x1B, true, false, false), Verdict::Pass);
     }
 }

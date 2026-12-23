@@ -35,7 +35,7 @@ power and search in one row that stays out of sight until you reach for it.
 <table>
   <tr>
     <td width="50%"><img src="docs/screenshots/launcher.jpg" alt="The launcher over the dock"><br><b>Press Win and type.</b> The search box has the cursor before the panel finishes opening. Apps, Settings pages, system tools, sums, a Run line, files and the web.</td>
-    <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
+    <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win+S opens it too. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi and Bluetooth switches, volume, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
@@ -92,7 +92,8 @@ power and search in one row that stays out of sight until you reach for it.
   Win+Tab opens it. Show desktop (Win+D) and Task Manager (the dock's menu) are there.
 
 Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
-and also if Glassbar is ended in Task Manager or crashes: a small guard process watches for that.
+and also if Glassbar is ended in Task Manager: a small guard process watches for that. After a
+crash the guard starts Glassbar again.
 
 ## Controller
 
@@ -121,7 +122,8 @@ behind it without seeing itself).
 
 Download `Glassbar-Setup-<version>.exe` from
 [Releases](https://github.com/AGregDev/glassbar/releases/latest) and run it. It installs for your
-user only (no administrator rights), starts with Windows, and shows up in Installed apps for
+user only (no administrator rights), starts as you sign in (a scheduled task, set up by a short
+PowerShell script, `signin.ps1`, that you can read in the program folder), and shows up in Installed apps for
 uninstalling. The setup isn't signed, so SmartScreen may ask once.
 
 Each release also has `Glassbar-<version>-with-Sofa-<version>.zip`: both setups in one download,

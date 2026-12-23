@@ -13,6 +13,7 @@ use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::*;
 
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Glassbar";
 const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -113,12 +114,55 @@ fn close(key: HKEY) {
     }
 }
 
-/// Start Glassbar with Windows (the Run key under the current user).
+/// The script that registers the sign-in task; a readable copy sits next to the installed program.
+const SIGNIN: &str = include_str!("../assets/signin.ps1");
+
+/// Start Glassbar with Windows, two ways. A sign-in task (`signin.ps1`) starts it at once. The Run
+/// key under the current user, which Windows reads some seconds later, covers a PC where
+/// tasks are not allowed; when the task was first, that second start ends at once (`--signin`).
+/// PowerShell takes a second or so: not for the UI thread.
 pub fn set_autostart(on: bool) {
+    set_run_key(on);
+    let dir = install_dir();
+    if !installed_exe().exists() {
+        return;
+    }
+    let script = dir.join("signin.ps1");
+    if std::fs::write(&script, SIGNIN).is_err() {
+        return;
+    }
+    let mut ps = Command::new("powershell.exe");
+    ps.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script);
+    if on {
+        ps.arg("-Exe").arg(installed_exe());
+    } else {
+        ps.arg("-Off");
+    }
+    match ps.creation_flags(NO_WINDOW).output() {
+        Ok(o) if o.status.success() => crate::log(&format!("sign-in task {}", if on { "set" } else { "removed" })),
+        Ok(o) => crate::log(&format!("sign-in task: {}", String::from_utf8_lossy(&o.stdout).trim())),
+        Err(e) => crate::log(&format!("sign-in task: {e}")),
+    }
+}
+
+/// Whether Glassbar was switched off in Task Manager's or Settings' list of start-up apps. The
+/// list knows only the Run key, so the sign-in task asks here.
+pub fn switched_off() -> bool {
+    let Some(key) = open_key(APPROVED, false) else { return false };
+    let mut v = [0u8; 12];
+    let mut size = v.len() as u32;
+    // SAFETY: reads into a local buffer of the given size.
+    let ok = unsafe { RegQueryValueExW(key, w!("Glassbar"), None, None, Some(v.as_mut_ptr()), Some(&mut size)) }.is_ok();
+    close(key);
+    // The first byte is odd when it is off.
+    ok && v[0] & 1 == 1
+}
+
+fn set_run_key(on: bool) {
     let Some(key) = open_key(RUN, true) else { return };
     if on {
         let exe = if installed_exe().exists() { installed_exe() } else { this_exe() };
-        set_string(key, "Glassbar", &format!("\"{}\"", exe.display()));
+        set_string(key, "Glassbar", &format!("\"{}\" --signin", exe.display()));
     } else {
         // SAFETY: deleting our own value.
         unsafe {

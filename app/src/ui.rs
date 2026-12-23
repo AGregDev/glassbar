@@ -730,6 +730,9 @@ impl App {
             }
         }
         self.bars[i].dirty = true;
+        if show && crate::watch_status(self.main) {
+            self.status_tick();
+        }
         if moving {
             crate::start_slide_timer(self.main);
         }
@@ -1256,7 +1259,7 @@ impl App {
                 self.store.set("launchAtLogin", Value::Bool(on));
                 self.store.flush();
                 if !self.qa {
-                    crate::install::set_autostart(on);
+                    std::thread::spawn(move || crate::install::set_autostart(on));
                 }
             }
             (_, cmd::WEB_OFF) => {
@@ -1882,6 +1885,49 @@ impl App {
         }
     }
 
+    /// Windows' Start menu opened all the same (`startwatch`): the launcher takes its place.
+    /// Windows lets nothing come in front of Start while it opens, so Start gets Esc and the
+    /// launcher asks for the keyboard until it has it (`start_step`). False when that is not
+    /// needed: this press already closed the launcher, and only Start is left to close.
+    pub fn start_shown(&mut self) -> bool {
+        crate::log("Windows' Start opened: the launcher takes its place");
+        let closing = !self.launcher.open && now() - self.launcher.toggled_at < 1000.0;
+        self.close_start();
+        if !self.launcher.open && !closing {
+            self.launcher.toggled_at = now();
+            self.open_launcher(None);
+        }
+        !closing
+    }
+
+    /// Esc to Windows' Start, only while it (or another of Windows' own overlays) is in front.
+    fn close_start(&self) {
+        // SAFETY: reads which window is in front.
+        let front = unsafe { GetForegroundWindow() };
+        if front != self.launcher.hwnd && shell_overlay(front) {
+            self.press_keys(&[VK_ESCAPE]);
+        }
+    }
+
+    /// Step `n` (every 40 ms) of putting the launcher in Start's place. True while not done.
+    pub fn start_step(&mut self, n: u32, start_up: bool) -> bool {
+        if !self.launcher.open || n > 25 {
+            return false;
+        }
+        // SAFETY: reads which window is in front.
+        let ours = unsafe { GetForegroundWindow() } == self.launcher.hwnd;
+        if ours && !start_up {
+            crate::log(&format!("the launcher has Start's place after {n} steps"));
+            return false;
+        }
+        if start_up && n.is_multiple_of(5) {
+            self.close_start();
+        } else if !ours {
+            crate::platform::focus(self.launcher.hwnd);
+        }
+        true
+    }
+
     /// A controller button (`pad::…`). The PS or Guide button brings the first dock out with a
     /// focus ring on its first button, or puts everything away; the d-pad moves the ring, ✕ / A
     /// presses what it is on, ○ / B goes back. The launcher and the panels answer first.
@@ -2007,7 +2053,13 @@ impl App {
         // SAFETY: reads which window is in front.
         let fg = unsafe { GetForegroundWindow() };
         if fg != self.launcher.hwnd && !self.bars.iter().any(|b| b.hwnd == fg) && fg != self.popup.hwnd {
-            self.launcher.before = fg.0 as isize;
+            // Opened in Start's place: back to the program in front before it, not to Start.
+            self.launcher.before = if shell_overlay(fg) {
+                let real = self.last_active.iter().filter(|(w, _)| !shell_overlay(HWND(**w as *mut _)));
+                real.max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(w, _)| *w)
+            } else {
+                fg.0 as isize
+            };
         }
         self.search();
         for i in 0..self.bars.len() {
