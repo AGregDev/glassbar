@@ -27,6 +27,17 @@ A release passes all of these:
 
 ## Results
 
+### 1.0.1, 2026-12-23
+
+- The app is the same as 1.0.0 except for its version number; what changed is `qa\desktop.ps1`,
+  which starts Glassbar through its sign-in task.
+- Clippy: 0 warnings. `cargo test`: 34 passed (2 ignored).
+- `qa\qa.ps1`: 101 of 101 passed, none skipped. Private memory 56.4 MB, idle CPU 0.00 %, 9
+  threads without the graphics driver's, X1 unchanged. Two earlier runs failed: the first B13 and
+  L5-L9, with stray letters in the launcher's search, the second only B13 (the maximized window).
+  The third run, with nothing changed, passed them all; the test window was then in front.
+- The README pictures were not made again: the look did not change.
+
 ### 1.0.0, 2026-12-23
 
 - Clippy: 0 warnings. `cargo test`: 34 passed (2 ignored). New: only a crash starts Glassbar
