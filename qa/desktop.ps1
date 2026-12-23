@@ -72,7 +72,19 @@ function Wait-Until([scriptblock]$cond, [int]$ms = 4000) {
 function Start-Glassbar {
   # The dock's window, not any Glassbar process: a guard (the same exe) outlives a killed dock
   # by a moment.
-  if ((Win 'Glassbar') -eq [IntPtr]::Zero) { Start-Process $Exe | Out-Null }
+  if ((Win 'Glassbar') -eq [IntPtr]::Zero) {
+    # Through the sign-in task, so Glassbar is not a child of the program this script runs in:
+    # an update of that program could end it, and its guard with it.
+    $task = Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue
+    if ($task -and $task.State -ne 'Disabled' -and $task.Actions[0].Execute.Trim('"') -eq $Exe) {
+      # The task ignores a start while its last Glassbar is still ending.
+      Wait-Until { ($task | Get-ScheduledTask).State -ne 'Running' } 5000 | Out-Null
+      $task | Start-ScheduledTask -ErrorAction SilentlyContinue
+      Wait-Until { (Win 'Glassbar') -ne [IntPtr]::Zero } 4000 | Out-Null
+    }
+    # No task (Start with Windows is off), or it did not start.
+    if ((Win 'Glassbar') -eq [IntPtr]::Zero) { Start-Process $Exe | Out-Null }
+  }
   Wait-Until { (Win 'GlassbarBar') -ne [IntPtr]::Zero } 6000 | Out-Null
   Start-Sleep -Milliseconds 800
 }
