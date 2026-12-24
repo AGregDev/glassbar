@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Glassbar
+GenericName=Dock
+Comment=A fast glass dock for KDE Plasma
+Exec=glassbar
+Icon=glassbar
+Terminal=false
+Categories=Utility;
