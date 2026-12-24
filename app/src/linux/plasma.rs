@@ -12,15 +12,18 @@
 //! What was there is written to `plasma.json` in Glassbar's data folder before anything changes.
 //! Giving back (`restore`) undoes it and removes the file: on quitting, from `--restore` and
 //! `--uninstall`, and from the `--guard` process, which outlives a Glassbar that crashed or was
-//! ended.
+//! ended. Nothing is taken before that process runs.
 //!
 //! The thread `plasma` does this when Plasma's shell comes up (again), and reads the desktop's
 //! wallpaper when it changes. A QA run does not start it.
 
 use crate::linux::{app, bus, proc, wake};
-use crate::{os, store};
+use crate::{os, platform, store};
 use serde_json::{Value as Json, json};
+use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -102,6 +105,10 @@ pub fn heard(m: &Message) {
 }
 
 fn work(rx: &Receiver<Job>) {
+    let guarded = start_guard();
+    if !guarded {
+        crate::log("no guard: Plasma keeps its panel and keys");
+    }
     while let Ok(job) = rx.recv() {
         match job {
             Job::Quit => return,
@@ -109,7 +116,9 @@ fn work(rx: &Receiver<Job>) {
                 if !shell_is_up() {
                     continue;
                 }
-                take(&store::data_dir());
+                if guarded {
+                    take(&store::data_dir());
+                }
             }
             Job::Wallpaper => {
                 // (One signal for each screen, and a short wait until the new one is saved.)
@@ -124,8 +133,12 @@ fn work(rx: &Receiver<Job>) {
     }
 }
 
-/// Runs a script in Plasma's shell; what it prints.
+/// Runs a script in Plasma's shell; what it prints. (Only when the shell runs: asking for it
+/// would start it, at the end of a session too.)
 fn script(js: &str) -> Result<String, String> {
+    if !bus::has(SHELL) {
+        return Err("Plasma's shell does not run".into());
+    }
     let m = bus::call(bus::session(), SHELL, "/PlasmaShell", "org.kde.PlasmaShell", "evaluateScript", &(js,))?;
     m.body().deserialize().map_err(|e| e.to_string())
 }
@@ -296,14 +309,37 @@ pub fn mark_crashed() {
     let _ = std::fs::write(store::data_dir().join(CRASHED), "");
 }
 
+/// Starts the guard of this process and waits until it is on watch. It runs in a unit of its own
+/// where there is systemd, which would end it together with Glassbar's.
+fn start_guard() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let alone = platform::scope("glassbar").map(|mut c| {
+        c.arg(&exe);
+        c
+    });
+    for mut c in alone.into_iter().chain([Command::new(&exe)]) {
+        c.args(["--guard", &std::process::id().to_string()]);
+        platform::away(&mut c);
+        let Ok(mut child) = c.stdout(Stdio::piped()).spawn() else { continue };
+        if child.stdout.take().is_some_and(|mut out| wake::wait(&[out.as_raw_fd()], 3000)[0] && out.read(&mut [0; 1]).is_ok_and(|n| n == 1)) {
+            return true;
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    false
+}
+
 /// `--guard <pid>`: waits for Glassbar's process to end. After a crash it starts Glassbar again
 /// (not when it crashed within a minute: it would go on crashing). Otherwise Plasma has its panel
 /// and keys back, unless a new Glassbar took over (an update, a restart).
 pub fn guard(pid: u32) {
     let (from, data) = (Instant::now(), store::data_dir());
     let end = proc::end_of(pid);
+    // Who started us waits for this (`start_guard`).
+    let mut out = std::io::stdout();
+    let _ = out.write_all(b"!").and_then(|_| out.flush());
     while proc::alive(pid) {
-        use std::os::fd::AsRawFd;
         wake::wait(&[end.as_ref().map_or(-1, |e| e.as_raw_fd())], if end.is_some() { -1 } else { 500 });
     }
     let crashed = std::fs::remove_file(data.join(CRASHED)).is_ok();
@@ -314,7 +350,7 @@ pub fn guard(pid: u32) {
     if crashed && from.elapsed() > Duration::from_secs(60) {
         crate::log("guard: Glassbar crashed, starting it again");
         if let Ok(exe) = std::env::current_exe()
-            && crate::platform::run(&[exe.to_string_lossy().into_owned(), "--signin".into()], None, "glassbar")
+            && platform::run(&[exe.to_string_lossy().into_owned(), "--signin".into()], None, "glassbar")
         {
             std::thread::sleep(Duration::from_secs(5));
             if app::runs() {

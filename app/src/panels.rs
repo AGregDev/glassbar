@@ -524,7 +524,7 @@ const CAL_W: f32 = 324.0;
 const CELL: f32 = 40.0;
 
 pub fn calendar_size(s: f32) -> (f32, f32) {
-    (CAL_W * s, (GRID_TOP + 6.0 * CELL + 12.0 + 48.0) * s)
+    (CAL_W * s, (GRID_TOP + 6.0 * CELL + 12.0 + if os::NOTIFICATIONS { LINK_H } else { 0.0 }) * s)
 }
 
 const GRID_TOP: f32 = 124.0;
@@ -633,7 +633,9 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
         app.gfx.text(&d.to_string(), r.x, r.y + (r.h - 18.0 * s) / 2.0, r.w, 13.0 * s, if is_today { 600 } else { 400 }, c, Align::Center, 1, 0.0);
     }
     // Windows' notifications, one click away, a link like the other panels' footers.
-    draw_link(app, "Notifications", tile::NOTIFICATIONS, h - 48.0 * s, w, s, hits);
+    if os::NOTIFICATIONS {
+        draw_link(app, "Notifications", tile::NOTIFICATIONS, h - 48.0 * s, w, s, hits);
+    }
 }
 
 #[cfg(test)]

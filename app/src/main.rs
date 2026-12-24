@@ -92,7 +92,8 @@ pub fn now() -> f64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
-/// A diagnostic log, only with `--log` (`%TEMP%\glassbar.log`, `/tmp/glassbar.log`) or in a QA run.
+/// A diagnostic log, only with `--log` (`%TEMP%\glassbar.log`, on Linux
+/// `~/.cache/glassbar/glassbar.log`) or in a QA run.
 pub fn log(line: &str) {
     if let Ok(mut g) = LOG.lock()
         && let Some(f) = g.as_mut()

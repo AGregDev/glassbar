@@ -32,8 +32,8 @@ pub fn run(args: &[String], dir: Option<&str>, app: &str) -> bool {
     start(c)
 }
 
-/// Starts a command away from us: no terminal, a group of its own, waited for when it ends.
-pub fn start(mut c: Command) -> bool {
+/// Has a command run away from us when it starts: no terminal, a group of its own.
+pub fn away(c: &mut Command) {
     use std::os::unix::process::CommandExt;
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
     // What an AppImage's starter set for us is not for others.
@@ -50,6 +50,11 @@ pub fn start(mut c: Command) -> bool {
             Ok(())
         });
     }
+}
+
+/// Starts a command away from us; it is waited for when it ends.
+pub fn start(mut c: Command) -> bool {
+    away(&mut c);
     reap();
     match c.spawn() {
         Ok(child) => {

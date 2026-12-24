@@ -216,13 +216,11 @@ fn work(bell: &Bell) {
         let mut read = false;
         if ready[0] {
             bell.hush();
-            loop {
-                let Some(job) = ({
-                    let mut s = shared();
-                    (!s.jobs.is_empty()).then(|| s.jobs.remove(0))
-                }) else {
-                    break;
-                };
+            let next = || {
+                let mut s = shared();
+                (!s.jobs.is_empty()).then(|| s.jobs.remove(0))
+            };
+            while let Some(job) = next() {
                 carry_out(&job);
                 read = true;
             }

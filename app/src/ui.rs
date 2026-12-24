@@ -347,6 +347,7 @@ pub mod cmd {
     pub const ADMIN: u32 = 4;
     pub const LOCATION: u32 = 5;
     pub const TASK_MANAGER: u32 = 20;
+    #[cfg(windows)]
     pub const TASKBAR_SETTINGS: u32 = 21;
     pub const AUTO_HIDE: u32 = 22;
     pub const ALL_DISPLAYS: u32 = 23;
@@ -1239,7 +1240,7 @@ impl App {
                     self.show_label(bar, spot, name);
                 }
             }
-            Spot::Launcher => self.show_label(bar, spot, "Start".into()),
+            Spot::Launcher => self.show_label(bar, spot, os::LAUNCHER_NAME.into()),
             Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
             Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
             Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
@@ -1431,6 +1432,7 @@ impl App {
             tile::PREVIOUS => self.media_command(crate::media::Cmd::Previous),
             tile::PLAY => self.media_command(crate::media::Cmd::Toggle),
             tile::NEXT => self.media_command(crate::media::Cmd::Next),
+            #[cfg(windows)]
             tile::NOTIFICATIONS => {
                 self.hide_popup();
                 status::open_notifications();

@@ -434,7 +434,9 @@ fn find(name: &str, small: bool) -> Option<PathBuf> {
     if name.starts_with('/') {
         return Path::new(name).is_file().then(|| PathBuf::from(name));
     }
-    static CACHES: [Mutex<Option<HashMap<String, Option<PathBuf>>>>; 2] = [const { Mutex::new(None) }; 2];
+    /// What each name was found to be (None: nothing).
+    type Found = HashMap<String, Option<PathBuf>>;
+    static CACHES: [Mutex<Option<Found>>; 2] = [const { Mutex::new(None) }; 2];
     let cache = &CACHES[usize::from(small)];
     if let Some(hit) = cache.lock().ok().and_then(|c| c.as_ref()?.get(name).cloned()) {
         return hit;

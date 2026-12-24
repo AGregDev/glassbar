@@ -22,8 +22,12 @@ pub fn id(w: Win) -> isize {
 
 /// The menu line that starts an app as administrator.
 pub const ADMIN: Option<&str> = Some("Run as administrator");
+/// The name of the button that opens the launcher.
+pub const LAUNCHER_NAME: &str = "Start";
 /// The Start button has a menu of its own (Win+X).
 pub const START_MENU: bool = true;
+/// The calendar links to the system's notifications.
+pub const NOTIFICATIONS: bool = true;
 /// The dock page's switch for starting with the system, and its link to the system's own
 /// settings for the taskbar.
 pub const AUTOSTART: &str = "Start with Windows";

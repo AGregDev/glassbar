@@ -238,7 +238,7 @@ impl Drop for Pool {
 }
 
 /// A file in memory, to share with the compositor.
-fn memory(size: u64) -> Result<File, String> {
+pub fn memory(size: u64) -> Result<File, String> {
     // SAFETY: makes a new file; the name is a constant that ends in a zero byte.
     let fd = unsafe { libc::memfd_create(c"glassbar".as_ptr(), libc::MFD_CLOEXEC) };
     if fd < 0 {
@@ -666,9 +666,9 @@ pub fn pointer() -> Option<(i32, i32)> {
     .flatten()
 }
 
-/// The window of ours that has the keyboard.
-pub fn focused() -> Option<Win> {
-    with(|s| s.keyboard.on).flatten()
+/// Whether the compositor blurs what is behind our windows (the person can switch that off).
+pub fn blurs() -> bool {
+    with(|s| s.can_blur || s.kwin_blur.is_some()).unwrap_or(false)
 }
 
 /// Whether Shift and Ctrl are held (KWin tells the window under the pointer too, not only the one
@@ -1266,8 +1266,8 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         let Some(o) = s.outputs.iter_mut().find(|o| o.id == *id) else { return };
         match e {
             wl_output::Event::Geometry { transform, .. } => {
-                use wl_output::Transform::*;
-                o.sideways = matches!(transform, WEnum::Value(_90 | _270 | Flipped90 | Flipped270));
+                use wl_output::Transform as T;
+                o.sideways = matches!(transform, WEnum::Value(T::_90 | T::_270 | T::Flipped90 | T::Flipped270));
             }
             wl_output::Event::Mode { flags, width, height, .. } => {
                 if let WEnum::Value(f) = flags

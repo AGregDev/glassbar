@@ -131,11 +131,7 @@ pub fn heard(m: &Message) {
             }
         }
         Some(WATCHER) => tell(Job::List),
-        Some("org.freedesktop.DBus") => {
-            if m.body().deserialize::<(String, String, String)>().is_ok_and(|(name, ..)| name == WATCHER || name.starts_with(QA_NAMES)) {
-                tell(Job::List);
-            }
-        }
+        Some("org.freedesktop.DBus") if m.body().deserialize::<(String, String, String)>().is_ok_and(|(name, ..)| name == WATCHER || name.starts_with(QA_NAMES)) => tell(Job::List),
         _ => {}
     }
 }

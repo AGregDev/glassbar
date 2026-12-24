@@ -39,6 +39,8 @@ pub fn index(w: Win, first: Win) -> Option<usize> {
     w.0.checked_sub(first.0).map(|n| n as usize).filter(|n| *n < 90)
 }
 
+/// (Named as on Windows, for the shared code.)
+#[allow(clippy::upper_case_acronyms)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RECT {
     pub left: i32,
@@ -54,7 +56,10 @@ pub fn id(w: Win) -> isize {
 
 /// Programs are not started as root from a dock: they ask for a password themselves.
 pub const ADMIN: Option<&str> = None;
+pub const LAUNCHER_NAME: &str = "Applications";
 pub const START_MENU: bool = false;
+/// (Plasma opens its list of notifications only from its own panel.)
+pub const NOTIFICATIONS: bool = false;
 pub const AUTOSTART: &str = "Start when you sign in";
 pub const TASKBAR_LINK: Option<&str> = None;
 pub const READING_APPS: &str = "Reading the installed apps…";

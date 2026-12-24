@@ -39,7 +39,7 @@ fn icon_file() -> PathBuf {
     desktop::data_home().join("icons/hicolor/256x256/apps/glassbar.png")
 }
 
-/// Why installing or uninstalling stopped.
+/// Why installing stopped.
 pub enum Failure {
     /// A Glassbar that could not be stopped is still open. Nothing changed.
     StillOpen,
@@ -167,10 +167,10 @@ pub fn install(autostart: bool) -> Result<PathBuf, Failure> {
 
 /// Removes Glassbar: its program, desktop entry, icon, start at sign-in and cache, and gives
 /// Plasma its panel back. The settings in `~/.config/glassbar` stay, so a reinstall picks up
-/// where it left off.
-pub fn uninstall() -> Result<(), Failure> {
+/// where it left off. False when a Glassbar that could not be stopped is still open.
+pub fn uninstall() -> bool {
     if !stop_others() {
-        return Err(Failure::StillOpen);
+        return false;
     }
     plasma::restore(&store::data_dir());
     set_autostart(false);
@@ -179,7 +179,7 @@ pub fn uninstall() -> Result<(), Failure> {
     }
     let _ = std::fs::remove_dir_all(app::cache_dir());
     entries_changed();
-    Ok(())
+    true
 }
 
 /// Start Glassbar at sign-in, or not.

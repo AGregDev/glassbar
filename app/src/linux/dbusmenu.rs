@@ -27,6 +27,10 @@ impl Row {
     }
 }
 
+/// A menu as its program sends it: a version, and the part asked for (its number, what is said
+/// of it, the rows in it).
+type Layout = (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>));
+
 /// The rows under `parent` (0: the menu itself), as they are now.
 pub fn rows(service: &str, path: &str, parent: i32) -> Result<Vec<Row>, String> {
     // (Not every program knows this call, or answers it.)
@@ -34,7 +38,7 @@ pub fn rows(service: &str, path: &str, parent: i32) -> Result<Vec<Row>, String> 
     let every: &[&str] = &[];
     let m = bus::call(bus::session(), service, path, MENU, "GetLayout", &(parent, 1i32, every))?;
     let body = m.body();
-    let (_, (_, _, list)): (u32, (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>)) = body.deserialize().map_err(|e| e.to_string())?;
+    let (_, (_, _, list)): Layout = body.deserialize().map_err(|e| e.to_string())?;
     Ok(tidy(list.iter().filter_map(|v| row(v)).collect()))
 }
 

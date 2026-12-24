@@ -234,6 +234,53 @@ pub fn plasma_pins(entries: &[Entry]) -> Vec<Pin> {
     tidy_pins(pins, |_| true)
 }
 
+/// What is here for a program that comes with Windows, by a part of its app ID or file (their
+/// names are in the language of that Windows): a desktop entry, or the kind of file or address
+/// whose app it is.
+const COUNTERPARTS: [(&str, &str); 14] = [
+    ("windows.explorer", "inode/directory"),
+    ("\\explorer.exe", "inode/directory"),
+    ("msedge", "x-scheme-handler/https"),
+    ("windowsnotepad", "text/plain"),
+    ("\\notepad.exe", "text/plain"),
+    ("windowsterminal", "org.kde.konsole"),
+    ("\\cmd.exe", "org.kde.konsole"),
+    ("powershell", "org.kde.konsole"),
+    ("windowscalculator", "org.kde.kcalc"),
+    ("immersivecontrolpanel", "systemsettings"),
+    ("taskmgr.exe", "org.kde.plasma-systemmonitor"),
+    ("windowsstore", "org.kde.discover"),
+    ("microsoft.paint", "org.kde.kolourpaint"),
+    ("windows.photos", "org.kde.gwenview"),
+];
+
+/// The app here for one that was pinned on Windows; None when it is not installed.
+pub fn from_windows(p: &Pin, entries: &[Entry]) -> Option<Pin> {
+    let told = [p.app_id.as_deref(), p.exe.as_deref()].map(|t| t.unwrap_or("").to_lowercase());
+    let counterpart = COUNTERPARTS.iter().find(|(part, _)| told.iter().any(|t| t.contains(part))).and_then(|(_, here)| if here.contains('/') { default_for(here) } else { Some((*here).to_owned()) });
+    same_app(p, counterpart.as_deref(), entries).map(Pin::from_entry)
+}
+
+/// The entry with the pin's name; else what stands in for it here; else one whose ID or program
+/// is called as the pin or its program is; else one whose name goes on after the pin's
+/// ("Steam (Runtime)").
+fn same_app<'a>(p: &Pin, counterpart: Option<&str>, entries: &'a [Entry]) -> Option<&'a Entry> {
+    let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>();
+    let id = |e: &Entry| plain(e.app_id.rsplit('.').next().unwrap_or(""));
+    let file = |f: &str| plain(f.rsplit(['/', '\\']).next().map_or("", |n| n.strip_suffix(".exe").unwrap_or(n)));
+    let (name, start) = (plain(&p.name), words(&p.name));
+    if name.is_empty() {
+        return None;
+    }
+    let called = [name.clone(), p.exe.as_deref().map(|e| file(&e.to_lowercase())).unwrap_or_default()];
+    let find = |fits: &dyn Fn(&Entry) -> bool| entries.iter().filter(|e| fits(e)).min_by_key(|e| e.name.len());
+    find(&|e| plain(&e.name) == name)
+        .or_else(|| find(&|e| counterpart.is_some_and(|c| c.strip_suffix(".desktop").unwrap_or(c).eq_ignore_ascii_case(&e.app_id))))
+        .or_else(|| find(&|e| called.iter().any(|c| !c.is_empty() && (*c == id(e) || e.exe.as_deref().is_some_and(|x| *c == file(x))))))
+        .or_else(|| find(&|e| words(&e.name).starts_with(&start)))
+}
+
 /// The pins of Plasma's (icons-only) task manager: the first that has any.
 fn launchers(appletsrc: &str) -> Option<String> {
     appletsrc.lines().filter_map(|l| l.trim().strip_prefix("launchers=")).find(|l| !l.is_empty()).map(str::to_owned)
@@ -478,6 +525,31 @@ mod tests {
         let t = "[Containments][1][Applets][5][Configuration][General]\nlaunchers=\n[Containments][2][Applets][7][Configuration][General]\nlaunchers=applications:org.kde.dolphin.desktop,preferred://browser\n";
         assert_eq!(launchers(t).as_deref(), Some("applications:org.kde.dolphin.desktop,preferred://browser"));
         assert_eq!(launchers("[General]\nx=1\n"), None);
+    }
+
+    #[test]
+    fn apps_pinned_on_windows_are_found_here() {
+        let entry = |name: &str, id: &str, exe: &str| Entry { name: name.into(), app_id: id.into(), icon: None, exe: Some(exe.to_owned()).filter(|e| !e.is_empty()) };
+        let here = [
+            entry("Dolphin", "org.kde.dolphin", "/usr/bin/dolphin"),
+            entry("Steam (Runtime)", "steam", "/usr/bin/steam-runtime"),
+            entry("Steam Tinker Launch", "steamtinkerlaunch", "/usr/bin/steamtinkerlaunch"),
+            entry("Discord", "com.discordapp.Discord", ""),
+            entry("Firefox Web Browser", "firefox", "/usr/lib/firefox/firefox"),
+            entry("Code - OSS", "code-oss", "/usr/lib/code/code"),
+            entry("Konsole", "org.kde.konsole", "/usr/bin/konsole"),
+        ];
+        let pin = |name: &str, id: &str, exe: &str| Pin { name: name.into(), app_id: Some(id.to_owned()).filter(|i| !i.is_empty()), exe: Some(exe.to_owned()).filter(|e| !e.is_empty()), link: Some(r"C:\x.lnk".into()) };
+        let find = |p: Pin, counterpart: Option<&str>| same_app(&p, counterpart, &here).map(|e| e.app_id.as_str());
+        assert_eq!(find(pin("Discord", "com.squirrel.Discord.Discord", r"c:\users\me\discord\update.exe"), None), Some("com.discordapp.Discord"));
+        assert_eq!(find(pin("Steam", "", r"c:\steam\steam.exe"), None), Some("steam"));
+        assert_eq!(find(pin("Mozilla Firefox", "308046B0AF4A39CB", r"c:\mozilla\firefox.exe"), None), Some("firefox"), "by its program");
+        assert_eq!(find(pin("Visual Studio Code", "Microsoft.VisualStudioCode", r"c:\code\Code.exe"), None), Some("code-oss"));
+        assert_eq!(find(pin("Explorer", "Microsoft.Windows.Explorer", ""), Some("org.kde.dolphin.desktop")), Some("org.kde.dolphin"), "in any language");
+        assert_eq!(find(pin("League of Legends", "", r"c:\riot games\client.exe"), None), None);
+        // An app's pin is the one made from its entry: nothing of Windows' stays in it.
+        let p = from_windows(&pin("Terminal", "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App", ""), &here).expect("Konsole");
+        assert_eq!((p.app_id.as_deref(), p.link), (Some("org.kde.konsole"), None));
     }
 
     #[test]

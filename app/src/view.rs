@@ -25,6 +25,10 @@ pub const POPUP_R: f32 = 8.0;
 /// is brightest along the top edge, as on a curved pane.
 fn glass_surface(app: &mut App, w: f32, h: f32, radius: f32, s: f32) {
     let r = Rect::new(0.0, 0.0, w, h);
+    // KWin blurs what is behind but does not tint it, as Windows does (`glass.rs`). Without its
+    // blur the tint is nearly solid: text stays readable.
+    #[cfg(target_os = "linux")]
+    app.gfx.fill(r, Color::hex(TINT).alpha(if crate::linux::wl::blurs() { (TINT >> 24) as f32 / 255.0 } else { 0.92 }), radius);
     app.gfx.glass_gradient(r, radius, &[(0.0, Color(1.0, 1.0, 1.0, 0.10)), (0.45, Color(1.0, 1.0, 1.0, 0.025)), (1.0, Color(1.0, 1.0, 1.0, 0.04))], None);
     let rim = r.inset(0.5 * s.max(1.0));
     app.gfx.glass_gradient(rim, radius - 0.5, &[(0.0, Color(1.0, 1.0, 1.0, 0.50)), (0.35, Color(1.0, 1.0, 1.0, 0.16)), (0.8, Color(1.0, 1.0, 1.0, 0.08)), (1.0, Color(1.0, 1.0, 1.0, 0.22))], Some(1.0 * s.max(1.0)));
