@@ -2168,6 +2168,15 @@ impl App {
             } }),
         };
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
+        // Where a pointer finds each button (the middle, in pixels on the screen).
+        let middle = |x: i32, y: i32, r: &Rect| json!([x + (r.x + r.w / 2.0) as i32, y + (r.y + r.h / 2.0) as i32]);
+        let mut places: serde_json::Map<String, Value> = self.bars.first().map(|b| b.hits.iter().map(|(s, r)| (format!("{s:?}"), middle(b.x, b.y, r))).collect()).unwrap_or_default();
+        if self.popup.kind.is_some() {
+            places.extend(self.popup.hits.iter().map(|(s, r)| (format!("popup {s:?}"), middle(self.popup.x, self.popup.y, r))));
+        }
+        if self.launcher.open {
+            places.extend(self.launcher.hits.iter().map(|(s, r)| (format!("launcher {s:?}"), middle(self.launcher.x, self.launcher.y, r))));
+        }
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
@@ -2184,6 +2193,7 @@ impl App {
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
+            "places": places,
             "pad": self.pad.map(Spot::code),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })

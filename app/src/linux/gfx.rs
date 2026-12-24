@@ -969,7 +969,7 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
             for x in 0..w {
                 let (add, sub) = (s[(x + r + 1).min(w - 1)], s[x.saturating_sub(r)]);
                 for c in 0..3 {
-                    line[x][c] = ((sum[c] * inv) >> 16).min(255) as u8;
+                    line[x][c] = ((sum[c] * inv + 0x8000) >> 16).min(255) as u8;
                     sum[c] = sum[c] + u32::from(add[c]) - u32::from(sub[c]);
                 }
                 line[x][3] = 255;
@@ -993,7 +993,7 @@ fn box_blur(px: &mut [u8], w: usize, h: usize, r: usize) {
         for y in 0..h {
             let (add, sub) = (at(y + r + 1), at(y.saturating_sub(r)));
             for (((s, d), a), b) in sums.iter_mut().zip(&mut dst[y * stride..][..stride]).zip(add).zip(sub) {
-                *d = ((*s * inv) >> 16).min(255) as u8;
+                *d = ((*s * inv + 0x8000) >> 16).min(255) as u8;
                 *s = *s + u32::from(*a) - u32::from(*b);
             }
         }
@@ -1107,8 +1107,8 @@ mod tests {
         box_blur(&mut dot, 41, 41, 1);
         let at = |x: usize, y: usize| dot[(y * 41 + x) * 4];
         assert!(at(20, 20) > at(23, 20) && at(20, 20) < 255 && at(30, 30) == 0);
-        // The same amount to the left as above: across and down blur alike.
-        assert_eq!(at(18, 20), at(20, 18));
+        // The same amount to the left as above (but for rounding): across and down blur alike.
+        assert!(at(18, 20).abs_diff(at(20, 18)) <= 1, "{} and {}", at(18, 20), at(20, 18));
         assert_eq!((box_radius(2.5), box_radius(9.0), box_radius(0.0)), (2, 9, 0));
     }
 }

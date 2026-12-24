@@ -64,7 +64,7 @@ jobs:
           for m in udmabuf vgem uinput fuse; do sudo modprobe $m || echo "no $m"; done
           chmod +x dist/*
       - name: QA in Plasma
-        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" archlinux:latest bash /w/qa/arch.sh smoke.sh
+        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" archlinux:latest bash /w/qa/arch.sh smoke.sh "qa.sh dist/glassbar dist/poke"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

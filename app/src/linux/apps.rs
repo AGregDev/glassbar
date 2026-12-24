@@ -188,9 +188,10 @@ pub fn program_name(exe: &str) -> String {
 
 // ---------- Starting ----------
 
-/// Starts an app. In a QA run nothing starts: the log says what would have.
-pub fn launch(l: &Launch, admin: bool) -> bool {
-    crate::log(&format!("action launch{} {}", if admin { "-admin" } else { "" }, l.describe()));
+/// Starts an app (never as root, `os::ADMIN`). In a QA run nothing starts: the log says what
+/// would have.
+pub fn launch(l: &Launch, _: bool) -> bool {
+    crate::log(&format!("action launch {}", l.describe()));
     if crate::qa() {
         return true;
     }

@@ -17,7 +17,7 @@ nested() { # script [arguments]
     GLASSBAR_NESTED="$dir" HOME="$dir/home" TMPDIR="$dir/tmp" XDG_RUNTIME_DIR="$dir/run" XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 LANG=C.UTF-8 \
     dbus-run-session -- bash "$@"
   code=$?
-  rm -rf "$dir"
+  rm -rf "${dir:?}"
   exit $code
 }
 

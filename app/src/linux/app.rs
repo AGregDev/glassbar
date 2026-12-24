@@ -625,6 +625,7 @@ fn heard(app: &mut App, text: &str) {
         _ if !app.qa => return,
         "win" => return app.toggle_launcher(None),
         "winnum" => return activate_number(app, a.max(0) as usize),
+        "pad" => return app.pad_button(a as u32),
         "key" => {
             app.launcher_key(a as u16, b == 1);
             return;

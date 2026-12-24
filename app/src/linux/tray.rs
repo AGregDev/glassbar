@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn pictures_programs_send_are_read_with_their_colours() {
-        let one = |n: i32, argb: [u8; 4]| Value::from(zbus::zvariant::StructureBuilder::new().add_field(n).add_field(n).add_field(argb.repeat((n * n) as usize)).build().expect("a picture"));
+        let one = |n: i32, argb: [u8; 4]| (n, n, argb.repeat((n * n) as usize));
         let sent = OwnedValue::try_from(Value::from(vec![one(16, [255, 1, 1, 1]), one(96, [255, 10, 20, 30]), one(128, [255, 2, 2, 2])])).expect("pictures");
         let pic = drawn(Some(&sent)).expect("the smallest that is sharp");
         assert_eq!((pic.width(), pic.get_pixel(0, 0).0), (96, [10, 20, 30, 255]));
