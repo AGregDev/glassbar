@@ -130,10 +130,17 @@ fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Has the menus and KWin read the desktop entries again.
 fn entries_changed() {
-    for (program, arg) in [("update-desktop-database", Some(desktop::data_home().join("applications"))), ("kbuildsycoca6", None)] {
-        if let Some(p) = desktop::which(program) {
-            let _ = Command::new(p).args(arg).output();
-        }
+    if let Some(p) = desktop::which("update-desktop-database") {
+        let _ = Command::new(p).arg(desktop::data_home().join("applications")).output();
+    }
+    // KDE's list of programs, which its whole session shares. Without the menu's name, which
+    // Plasma sets for its session, that list comes out empty and is kept so: it is given here.
+    // Outside a session (a script at the first start of a computer) the next one makes its own.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && let Some(p) = desktop::which("kbuildsycoca6")
+    {
+        let menu = std::env::var_os("XDG_MENU_PREFIX").filter(|m| !m.is_empty()).unwrap_or_else(|| "plasma-".into());
+        let _ = Command::new(p).env("XDG_MENU_PREFIX", menu).output();
     }
 }
 

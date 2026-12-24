@@ -1,10 +1,10 @@
 [package]
 name = "glassbar"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
-description = "Glassbar: a fast glass dock that replaces the Windows taskbar"
+description = "Glassbar: a fast glass dock that replaces the Windows taskbar, and Plasma's panel on Linux"
 license = "MIT"
 
 [[bin]]

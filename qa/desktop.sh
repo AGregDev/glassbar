@@ -18,10 +18,7 @@ OUT=$(realpath -m "${3:-$root/shots/desktop}")
 [ -x "$SETUP" ] && [ -x "$POKE" ] || { echo "FAIL  build first: $SETUP, $POKE"; exit 1; }
 nested "${BASH_SOURCE[0]}" "$SETUP" "$POKE" "$OUT"
 
-EXE="$HOME/.local/bin/glassbar"
-MODE=
-LOG="$HOME/.cache/glassbar/glassbar.log"
-CONFIG="$HOME/.config/glassbar/glassbar.json"
+installed
 ENTRY="$HOME/.local/share/applications/glassbar.desktop"
 ICON="$HOME/.local/share/icons/hicolor/256x256/apps/glassbar.png"
 AUTOSTART="$HOME/.config/autostart/glassbar.desktop"
@@ -30,61 +27,18 @@ rm -f "${OUT:?}"/*.png
 : > "$OUT/stderr.txt"
 
 # ---------------------------------------------------------------- what the checks look at
-saved() { jq -r "$1" "$CONFIG" 2> /dev/null; }
-
-# What KWin knows: an expression in its scripting language, the answer as JSON in K.
-K=null
-kwin() {
-  echo "kwin $1" >&"${HANDS[1]}"
-  read -r -t 10 -u "${HANDS[0]}" K || K=null
-}
-k() { jq -r "$1" <<< "$K" 2> /dev/null; }
-kt() { jq -e "$1" <<< "$K" > /dev/null 2>&1; }
-windows() { kwin 'workspace.windowList().map(w => ({ title: w.caption, app: w.desktopFileName, class: String(w.resourceClass), notice: w.notification || w.criticalNotification, popup: w.appletPopup, dock: w.dock, active: w.active, minimized: w.minimized, full: w.fullScreen, x: w.x, y: w.y, w: w.width, h: w.height }))'; }
 # The room maximized windows get: x, y, width, height.
 room() { kwin '(a => [a.x, a.y, a.width, a.height])(workspace.clientArea(KWin.MaximizeArea, workspace.activeScreen, workspace.currentDesktop))'; k 'map(tostring) | join(" ")'; }
 in_front() { windows; kt ".[] | select(.active and .app == \"$1\")"; } # app
 open_window() { windows; kt ".[] | select(.app == \"$1\")"; }          # app
 notice() { windows; kt '.[] | select(.notice)'; }
 
-plasma_script() { timeout 8 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$1" 2> /dev/null; }
-# The screens Plasma's panels are on. (Out of sight: a screen there is not. Up to Plasma 6.6 that is -1.)
-panels() { plasma_script 'print(panels().map(p => p.screen).join(" "))'; }
-panel_away() { case "$(panels)" in 77 | -1) ;; *) return 1 ;; esac; }
-panel_back() { [ "$(panels)" = 0 ]; }
-# The screens it has saved for them.
+# The screens Plasma has saved for its panels.
 saved_panels() { awk '/^\[/ {panel = $0 ~ /^\[Containments\]\[[0-9]+\]$/; text = ""; found = 0} panel && /^lastScreen=/ {text = substr($0, 12)} panel && /^plugin=org.kde.panel$/ {found = 1} panel && text != "" && found {print text; found = 0; text = ""}' "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"; }
-notifies() { dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications 2> /dev/null | grep -q 'boolean true'; }
 # Where the settings say Plasma's notifications come up (nothing: as Plasma comes).
 notice_place() { sed -n 's/^PopupPosition=//p' "$HOME/.config/plasmanotifyrc" 2> /dev/null; }
 
-app_pid() { cat "$XDG_RUNTIME_DIR/glassbar.lock" 2> /dev/null; }
-runs() { [ "$(readlink "/proc/$(app_pid)/exe" 2> /dev/null)" = "$EXE" ]; }
 guarded() { pgrep -f -- "--guard $(app_pid)" > /dev/null; }
-
-start_plasma() {
-  plasmashell >> "$OUT/plasmashell.log" 2>&1 &
-  SHELL_PID=$!
-  until_true 40 'plasma_script "print(panels().length)" | grep -q "^[1-9]"'
-}
-
-start_glassbar() { # [arguments]
-  rm -f "$LOG"
-  "$EXE" --log "$@" > /dev/null 2>> "$OUT/stderr.txt" &
-  until_true 8 'grep -q "wayland: " "$LOG" 2> /dev/null'
-  until_true 10 panel_away
-  pause 500
-}
-
-quit() {
-  local pid
-  pid=$(app_pid)
-  "$EXE" --tell quit
-  gone "$pid" 6
-}
-
-launcher_open() { state; jt .launcher.open; }
-dock_shown() { state; jt '.docks[0].shown'; }
 
 # The mean colour of a part of a picture, as "r g b".
 colour() { ffmpeg -v error -i "$OUT/$1.png" -vf "crop=$4:$5:$2:$3,scale=1:1:flags=area" -f rawvideo -pix_fmt rgb24 - < /dev/null | od -An -tu1 | awk '{print $1, $2, $3}'; } # picture x y w h
@@ -97,7 +51,6 @@ mkdir -m 700 "$XDG_RUNTIME_DIR/pulse" # (pipewire-pulse gives up when a client m
 until_true 10 'pactl info > /dev/null 2>&1'
 for s in Speakers Headphones; do pactl load-module module-null-sink "sink_name=$s" "sink_properties=device.description=$s"; done > /dev/null 2>&1
 pactl set-default-sink Speakers
-pactl set-sink-volume Speakers 50%
 kded6 > "$OUT/kded.log" 2>&1 &
 start_plasma
 sleep 5
@@ -130,12 +83,21 @@ c 'I1 run once, without arguments or a terminal, the setup installs Glassbar and
 c 'I2 its program, menu entry, icon and start at sign-in are there' '[ -x "$EXE" ] && grep -q "^Exec=$EXE$" "$ENTRY" && [ -s "$ICON" ] && grep -q "^Exec=$EXE --signin$" "$AUTOSTART"'
 c 'I3 it runs: the installed copy, with its guard' 'until_true 10 runs && until_true 5 guarded' '=readlink "/proc/$(app_pid)/exe"'
 c "I4 Plasma's panel goes out of sight" 'until_true 15 panel_away' '=panels'
+c 'I9 the setup file is let go: nothing of it stays mounted' 'until_true 4 "! grep -q mount_Glassb /proc/mounts"' '=grep mount_Glassb /proc/mounts'
 until_true 25 '[ "$(saved ".pins | length")" = 2 ]'
 c 'I5 the settings from Windows are kept; its pins are here for the apps that are, the others wait' '[ "$(saved .settings.webSearch)" = "https://duckduckgo.com/?q=%s" ] && [ "$(saved .settings.allDisplays)" = false ] && [ "$(saved "[.pins[].appId] | sort | join(\" \")")" = "org.kde.dolphin org.kde.kate" ] && [ "$(saved "[.windowsPins[].name] | join(\" \")")" = "Some Game" ]' "$(saved '{pins: [.pins[].appId], waiting: [.windowsPins[]?.name]} | tojson')"
 OLD=$(app_pid)
 APPIMAGE_EXTRACT_AND_RUN=1 setsid "$SETUP" < /dev/null >> "$OUT/setup.txt" 2>&1
 CODE=$?
 c 'I6 run again (an update, here without FUSE), it takes the place of the one that runs' '[ $CODE = 0 ] && ! kill -0 $OLD 2> /dev/null && until_true 10 runs && until_true 15 panel_away'
+
+# As a script at the first start of a new computer runs it: no session, hardly a name set.
+T0=$(date +%s%N)
+env -i HOME="$TMPDIR/new" PATH="$PATH" APPIMAGE_EXTRACT_AND_RUN=1 timeout 60 setsid "$SETUP" < /dev/null > "$OUT/setup-no-session.txt" 2>&1
+CODE=$?
+MS=$((($(date +%s%N) - T0) / 1000000))
+c 'I7 run where nobody has signed in yet, it installs, will start at the sign-in, and ends' '[ $CODE = 0 ] && [ -x "$TMPDIR/new/.local/bin/glassbar" ] && grep -q "^Exec=$TMPDIR/new/.local/bin/glassbar --signin$" "$TMPDIR/new/.config/autostart/glassbar.desktop"' "$MS ms; $(head -c 200 "$OUT/setup-no-session.txt" | tr '\n' ' ')"
+c "I8 and leaves KDE's list of programs for the session to make" '[ -z "$(find "$TMPDIR/new/.cache" -name "ksycoca*" 2> /dev/null)" ]'
 
 # ---------------------------------------------------------------- giving back, taking again
 quit
@@ -326,6 +288,7 @@ MPV=$!
 c 'M1 what plays shows on the dock' 'until_true 8 "state; jt \".playing.title == \\\"Night Drive\\\" and .playing.playing\""' '=j ".playing | tojson"'
 state
 volume() { pactl get-sink-volume Speakers | grep -o '[0-9]*%' | head -1; }
+pactl set-sink-volume Speakers 50%; until_true 3 '[ "$(volume)" = 50% ]'; pause 300
 BEFORE=$(volume)
 p move $(place 'Volume') , wait 200 , wheel -1; pause 700
 AFTER=$(volume)

@@ -61,6 +61,8 @@ start_qa() {
 
 # ---------------------------------------------------------------- start
 : > "$OUT/stderr.txt"
+# (This build is not installed: up to Plasma 6.7 KWin would tell it nothing about the windows.)
+export KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1
 start_kwin 1600 900
 BEFORE=$(fingerprint)
 export GLASSBAR_WALLPAPER="${GLASSBAR_WALLPAPER:-$(ls /usr/share/wallpapers/*/contents/images/*.{png,jpg,webp} 2> /dev/null | head -1)}"
@@ -96,7 +98,7 @@ MI=$(index Mail)
 WAIT=700 click "$MI"
 mark; WAIT=700 click "$MI"
 c 'D6 a click on a single window in front minimizes it' 'logged "action minimize Mail" && told Mail suspended'
-p keys shift # (KWin lets a window come to the front by itself until a first key or click.)
+p move 10 10 , wait 60 , click left # (KWin lets a window come to the front by itself until a first click.)
 kill -USR1 "${PID[Mail]}"; pause 700
 state
 c 'D7 a window asking for attention flashes its button' '[ "$(item Mail .flashing)" = true ]'

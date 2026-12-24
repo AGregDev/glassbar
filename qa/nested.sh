@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# What qa.sh and desktop.sh share: a session of its own to test in (a home folder, a D-Bus and a
-# KWin without a screen, so nothing of the real desktop is touched), the pointer and the keys in
-# it, pictures of it, what Glassbar says about itself, and the list of checks. Sourced, not run.
+# What qa.sh, desktop.sh and screens.sh share: a session of its own to test in (a home folder, a
+# D-Bus and a KWin without a screen, so nothing of the real desktop is touched), the pointer and
+# the keys in it, pictures of it, what Glassbar says about itself, Plasma around an installed
+# Glassbar, and the list of checks. Sourced, not run.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(dirname "$here")
@@ -14,7 +15,7 @@ nested() { # script [arguments]
   mkdir -p "$dir/home/.config" "$dir/tmp"
   mkdir -m 700 "$dir/run"
   env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u XDG_STATE_HOME -u XDG_SESSION_ID \
-    GLASSBAR_NESTED="$dir" HOME="$dir/home" TMPDIR="$dir/tmp" XDG_RUNTIME_DIR="$dir/run" XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 LANG=C.UTF-8 \
+    GLASSBAR_NESTED="$dir" HOME="$dir/home" TMPDIR="$dir/tmp" XDG_RUNTIME_DIR="$dir/run" XDG_CURRENT_DESKTOP=KDE KDE_FULL_SESSION=true KDE_SESSION_VERSION=6 XDG_MENU_PREFIX=plasma- LANG=C.UTF-8 \
     dbus-run-session -- bash "$@"
   code=$?
   rm -rf "${dir:?}"
@@ -76,6 +77,62 @@ place() { jq -r --arg k "$1" '.places[$k] | "\(.[0]) \(.[1])"' <<< "$S"; }
 mark() { MARK=$(wc -l < "$LOG"); }
 since() { tail -n +$((MARK + 1)) "$LOG"; }
 logged() { since | grep -Eq "$1"; }
+
+# ---------- KWin and Plasma ----------
+
+# What KWin knows: an expression in its scripting language, the answer as JSON in K.
+K=null
+kwin() {
+  echo "kwin $1" >&"${HANDS[1]}"
+  read -r -t 10 -u "${HANDS[0]}" K || K=null
+}
+k() { jq -r "$1" <<< "$K" 2> /dev/null; }
+kt() { jq -e "$1" <<< "$K" > /dev/null 2>&1; }
+windows() { kwin 'workspace.windowList().map(w => ({ title: w.caption, app: w.desktopFileName, class: String(w.resourceClass), notice: w.notification || w.criticalNotification, popup: w.appletPopup, dock: w.dock, active: w.active, minimized: w.minimized, full: w.fullScreen, x: w.x, y: w.y, w: w.width, h: w.height }))'; }
+
+plasma_script() { timeout 8 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$1" 2> /dev/null; }
+# The screens Plasma's panels are on. (Out of sight: a screen there is not. Up to Plasma 6.6 that is -1.)
+panels() { plasma_script 'print(panels().map(p => p.screen).join(" "))'; }
+panel_away() { case "$(panels)" in 77 | -1) ;; *) return 1 ;; esac; }
+panel_back() { [ "$(panels)" = 0 ]; }
+notifies() { dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications 2> /dev/null | grep -q 'boolean true'; }
+
+start_plasma() {
+  plasmashell >> "$OUT/plasmashell.log" 2>&1 &
+  SHELL_PID=$!
+  until_true 40 'plasma_script "print(panels().length)" | grep -q "^[1-9]"'
+}
+
+# ---------- The installed Glassbar ----------
+
+installed() { # names for what follows
+  EXE="$HOME/.local/bin/glassbar"
+  MODE=
+  LOG="$HOME/.cache/glassbar/glassbar.log"
+  CONFIG="$HOME/.config/glassbar/glassbar.json"
+}
+saved() { jq -r "$1" "$CONFIG" 2> /dev/null; }
+
+app_pid() { cat "$XDG_RUNTIME_DIR/glassbar.lock" 2> /dev/null; }
+runs() { [ "$(readlink "/proc/$(app_pid)/exe" 2> /dev/null)" = "$EXE" ]; }
+
+start_glassbar() { # [arguments]
+  rm -f "$LOG"
+  "$EXE" --log "$@" > /dev/null 2>> "$OUT/stderr.txt" &
+  until_true 8 'grep -q "wayland: " "$LOG" 2> /dev/null'
+  until_true 10 panel_away
+  pause 500
+}
+
+quit() {
+  local pid
+  pid=$(app_pid)
+  "$EXE" --tell quit
+  gone "$pid" 6
+}
+
+launcher_open() { state; jt .launcher.open; }
+dock_shown() { state; jt '.docks[0].shown'; }
 
 # ---------- Checks ----------
 

@@ -24,6 +24,25 @@ A release passes all of these:
    the launcher replaces Windows' Start menu when that opens anyway, the sign-in task, a second
    start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
+5. The `Linux` workflow (`.github/workflows/linux.yml`), which runs on every push. Every job green,
+   and its pictures looked at:
+   - clippy and the tests, on the Ubuntu the AppImage is built on;
+   - `qa/qa.sh`: the checks of `qa\qa.ps1` under the same names, in QA mode, in a KWin without a
+     screen; its R checks use a real pointer and real keys (a preview, a menu, a slider, a drag,
+     a finger);
+   - `qa/desktop.sh`: the setup and the installed program in a real Plasma. The setup run once
+     without a terminal, over a settings file from Windows (I); Plasma's panel hidden and given
+     back after quitting, a kill, crashes and new starts of Plasma's shell (R); the Meta key (K);
+     notifications while the panel is away (N); the edge of the screen and full-screen windows
+     (E); the live glass (L); windows, previews and the panels (W); always shown (S); tray, sound,
+     music (T, M); processor time and memory (F); uninstalling (U);
+   - both on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6, which has no live glass);
+   - `qa/vm.sh`: a virtual computer with Arch, from the sign-in on: the setup run by a service, as
+     a first start would (I), a keyboard and a pointer of its own (K, E), a restart from the power
+     menu (P), Wi-Fi (N), a controller, also while Sofa runs (C), the lock screen (L), KWin
+     crashing (W), signing out (O), uninstalling (U).
+6. After a release, the `Published` workflow: the published AppImage through `qa/desktop.sh`, and
+   the bundle's contents.
 
 ## Results
 

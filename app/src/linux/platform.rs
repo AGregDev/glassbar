@@ -32,7 +32,9 @@ pub fn run(args: &[String], dir: Option<&str>, app: &str) -> bool {
     start(c)
 }
 
-/// Has a command run away from us when it starts: no terminal, a group of its own.
+/// Has a command run away from us when it starts: no terminal, a group of its own, and nothing
+/// of ours that is open. (The setup file stays mounted for as long as anyone has the descriptor
+/// its starter gave it: a stick it is on could not be ejected while Glassbar runs.)
 pub fn away(c: &mut Command) {
     use std::os::unix::process::CommandExt;
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
@@ -41,12 +43,18 @@ pub fn away(c: &mut Command) {
         c.env_remove(k);
     }
     // SAFETY: only async-signal-safe calls between fork and exec: the signals we take through a
-    // file descriptor (`linux/app.rs`) are let through again.
+    // file descriptor (`linux/app.rs`) are let through again, and what is open closes at the exec.
     unsafe {
         c.pre_exec(|| {
             let mut none: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut none);
             libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+            // (Linux before 5.11 cannot do that in one go.)
+            if libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
+                for fd in 3..1024 {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
+            }
             Ok(())
         });
     }

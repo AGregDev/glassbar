@@ -238,6 +238,21 @@ c 'C4 and used again after it' 'until_true 5 dock_shown'
 pad guide
 g 'sudo systemctl stop pad'
 
+# ---------------------------------------------------------------- the screen goes and comes back
+# As one does that is switched off or sleeps: KWin has none for a while, then a new one.
+screen() { g "echo $1 | sudo tee /sys/class/drm/card*-Virtual-1/status; sleep 0.5; sudo udevadm trigger --subsystem-match=drm --action=change; sleep $2; cat /sys/class/drm/card*-Virtual-1/status"; } # off|detect seconds
+at_edge() { move 960 500; sleep 0.3; move 960 $((H - 1)); sleep 0.7; dock_shown; }
+APP=$(pid)
+GONE=$(screen off 5 | tail -1)
+BACK=$(screen detect 5 | tail -1)
+c 'D1 the only screen gone and back, Glassbar still runs' '[ "$GONE" = disconnected ] && [ "$BACK" = connected ] && [ "$(pid)" = "$APP" ] && runs' "$GONE, $BACK"
+c 'D2 its dock comes at the edge' 'until_true 5 at_edge'
+shot screen-back 0.8
+c "D3 Plasma's panel stays out of sight" 'until_true 15 panel_away' '=panels'
+key meta_l
+c 'D4 the Meta key opens the launcher' 'until_true 5 launcher_open'
+key esc
+
 # ---------------------------------------------------------------- the lock screen
 move 960 400
 g 'loginctl lock-sessions'

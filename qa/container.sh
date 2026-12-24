@@ -33,4 +33,5 @@ for script in "$@"; do
   # shellcheck disable=SC2086 # (a script with its arguments)
   su tester -c "cd /w && timeout 1200 bash qa/$script" || code=1
 done
+chmod -R a+rX shots
 exit $code
