@@ -1,5 +1,5 @@
-//! `%APPDATA%\glassbar\glassbar.json`: settings, the pinned apps and the apps opened from the
-//! launcher. Unknown keys are kept as they are.
+//! `%APPDATA%\glassbar\glassbar.json` (on Linux `~/.config/glassbar/glassbar.json`): settings,
+//! the pinned apps and the apps opened from the launcher. Unknown keys are kept as they are.
 
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
@@ -105,9 +105,13 @@ impl Store {
     }
 }
 
-/// `%APPDATA%\glassbar`.
+/// `%APPDATA%\glassbar`, or on Linux `~/.config/glassbar`.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("glassbar")
+    #[cfg(windows)]
+    let dir = std::env::var_os("APPDATA").map(PathBuf::from);
+    #[cfg(target_os = "linux")]
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    dir.unwrap_or_default().join("glassbar")
 }
 
 #[cfg(test)]

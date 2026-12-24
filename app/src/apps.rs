@@ -2,22 +2,13 @@
 //! pinned apps, which open windows belong to which app, starting apps, and their icons (saved
 //! as PNGs by the `icons` thread).
 
+use crate::pins::{Entry, Launch, Pin, tidy_pins};
 use crate::startmenu::{hash, save_exe_icon, save_icon};
 use crate::tasks::Task;
-use serde_json::{Value, json};
+use crate::ui::Item;
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-
-/// A Start menu entry.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub name: String,
-    /// What `shell:AppsFolder\<appId>` opens.
-    pub app_id: String,
-    pub icon: Option<PathBuf>,
-    /// The program its shortcut starts, lower case.
-    pub exe: Option<String>,
-}
 
 /// Apps that come with Windows: a QA run lists only these (when this PC has them), so its
 /// screenshots show the same apps on any PC and nothing of what this one has installed.
@@ -48,38 +39,14 @@ pub fn load_entries(cache: &Path) -> Vec<Entry> {
     out
 }
 
-/// A pinned app. Started through its shortcut when it has one, else its app ID, else its
-/// program.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Pin {
-    pub name: String,
-    pub app_id: Option<String>,
-    pub exe: Option<String>,
-    pub link: Option<String>,
+/// A program's path as the pins keep it: lower case.
+pub fn plain_path(exe: &str) -> String {
+    exe.to_lowercase()
 }
 
-impl Pin {
-    pub fn from_json(v: &Value) -> Option<Pin> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let pin = Pin { name: s("name")?, app_id: s("appId"), exe: s("exe").map(|e| e.to_lowercase()), link: s("link") };
-        (pin.app_id.is_some() || pin.exe.is_some() || pin.link.is_some()).then_some(pin)
-    }
-    pub fn to_json(&self) -> Value {
-        let mut v = json!({ "name": self.name });
-        if let Some(a) = &self.app_id {
-            v["appId"] = Value::from(a.as_str());
-        }
-        if let Some(e) = &self.exe {
-            v["exe"] = Value::from(e.as_str());
-        }
-        if let Some(l) = &self.link {
-            v["link"] = Value::from(l.as_str());
-        }
-        v
-    }
-    pub fn from_entry(e: &Entry) -> Pin {
-        Pin { name: e.name.clone(), app_id: Some(e.app_id.clone()), exe: e.exe.clone(), link: None }
-    }
+/// What an app ID starts, as Explorer names it.
+pub fn describe_id(id: &str) -> String {
+    format!("shell:AppsFolder\\{id}")
 }
 
 /// Whether an app ID is a program's path (Windows' own ID for programs that set none:
@@ -166,6 +133,12 @@ pub fn package_family_of(exe: &str) -> Option<String> {
     (folder.matches('_').count() >= 4 && !name.is_empty() && !publisher.is_empty()).then(|| format!("{name}_{publisher}"))
 }
 
+/// A name for a window's app that has no Start menu entry. (QA's stand-ins are all one program:
+/// their titles tell them apart.)
+pub fn task_name(t: &Task, qa: bool) -> String {
+    if t.exe.is_empty() || qa { t.title.clone() } else { program_name(&t.exe) }
+}
+
 /// A name for a program that has no Start menu entry: its file description, else its file
 /// name.
 pub fn program_name(exe: &str) -> String {
@@ -211,33 +184,6 @@ fn file_description(exe: &str) -> Option<String> {
     }
 }
 
-/// What starts an app.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Launch {
-    /// A file, folder, shortcut or URI, opened as Explorer would.
-    Open(String),
-    /// A Start menu app: `shell:AppsFolder\<id>`.
-    AppId(String),
-}
-
-impl Launch {
-    pub fn of_pin(p: &Pin) -> Option<Launch> {
-        if let Some(l) = &p.link {
-            return Some(Launch::Open(l.clone()));
-        }
-        if let Some(a) = &p.app_id {
-            return Some(Launch::AppId(a.clone()));
-        }
-        p.exe.clone().map(Launch::Open)
-    }
-    pub fn describe(&self) -> String {
-        match self {
-            Launch::Open(t) => t.clone(),
-            Launch::AppId(id) => format!("shell:AppsFolder\\{id}"),
-        }
-    }
-}
-
 /// Starts an app (as administrator with `admin`). In a QA run nothing starts: the log says
 /// what would have.
 pub fn launch(l: &Launch, admin: bool) -> bool {
@@ -274,27 +220,6 @@ pub fn windows_taskbar_pins(entries: &[Entry]) -> Vec<Pin> {
     tidy_pins(pins, |p| Path::new(p).exists())
 }
 
-/// Drops pins that would show twice (the same app ID, or the same program when neither names
-/// an app ID: Windows keeps "File Explorer" and "File Explorer (2)"), and pins of programs that
-/// are gone (a shortcut left behind by an uninstalled browser). `exists` checks a program path.
-pub fn tidy_pins(pins: Vec<Pin>, exists: impl Fn(&str) -> bool) -> Vec<Pin> {
-    let mut out: Vec<Pin> = Vec::new();
-    for p in pins {
-        if p.exe.as_deref().is_some_and(|e| !exists(e)) {
-            continue;
-        }
-        let same = out.iter().any(|q| match (&p.app_id, &q.app_id) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            (None, None) => p.exe.is_some() && p.exe.as_deref().map(str::to_lowercase) == q.exe.as_deref().map(str::to_lowercase),
-            _ => false,
-        });
-        if !same {
-            out.push(p);
-        }
-    }
-    out
-}
-
 // ---------- Icons ----------
 
 /// Where an icon comes from.
@@ -306,6 +231,40 @@ pub enum IconSource {
     Exe(String),
     /// A window's icon handle (owned by its program; read at once).
     Window(isize),
+}
+
+/// Where a dock button's icon comes from, the best first.
+pub fn icon_sources(pin: Option<&Pin>, it: &Item, qa: bool) -> Vec<IconSource> {
+    let mut sources = Vec::new();
+    if let Some(p) = pin {
+        if let Some(l) = &p.link {
+            sources.push(IconSource::Shell(l.clone()));
+        }
+        if let Some(a) = &p.app_id {
+            sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+        }
+    } else if let Some(a) = &it.aumid {
+        sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+    }
+    // QA's stand-ins are all glassbar.exe; the icon they were given is on the window.
+    if qa
+        && let Some(&w) = it.windows.first()
+    {
+        sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+    }
+    if let Some(e) = &it.exe {
+        sources.push(IconSource::Exe(e.clone()));
+        sources.push(IconSource::Shell(e.clone()));
+    }
+    if let Some(&w) = it.windows.first() {
+        sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+    }
+    sources
+}
+
+/// Where the icon of a program that plays sound comes from.
+pub fn program_icon(exe: &str) -> Vec<IconSource> {
+    vec![IconSource::Exe(exe.to_owned()), IconSource::Shell(exe.to_owned())]
 }
 
 pub struct Icons {
@@ -393,22 +352,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pins_shown_twice_or_gone_are_dropped() {
-        let pin = |name: &str, id: Option<&str>, exe: Option<&str>| Pin { name: name.into(), app_id: id.map(Into::into), exe: exe.map(Into::into), link: None };
-        let pins = vec![
-            pin("File Explorer", Some("Microsoft.Windows.Explorer"), None),
-            pin("File Explorer (2)", Some("microsoft.windows.explorer"), None),
-            pin("Microsoft Edge", Some("MSEdge"), Some(r"c:\gone\msedge.exe")),
-            pin("Steam", None, Some(r"c:\steam\steam.exe")),
-            pin("Steam", None, Some(r"C:\Steam\Steam.exe")),
-            pin("Firefox", Some("308046B0AF4A39CB"), Some(r"c:\firefox\firefox.exe")),
-        ];
-        let kept = tidy_pins(pins, |p| !p.contains("gone"));
-        let names: Vec<&str> = kept.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["File Explorer", "Steam", "Firefox"]);
-    }
-
-    #[test]
     fn explorer_windows_join_the_file_explorer_pin() {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
         let exe = format!(r"{windir}\explorer.exe");
@@ -478,12 +421,8 @@ mod tests {
     }
 
     #[test]
-    fn pins_keep_what_starts_them() {
-        let p = Pin { name: "Thing".into(), app_id: None, exe: Some(r"c:\tools\thing.exe".into()), link: Some(r"C:\l\Thing.lnk".into()) };
-        assert_eq!(Pin::from_json(&p.to_json()), Some(p.clone()));
-        assert_eq!(Launch::of_pin(&p), Some(Launch::Open(r"C:\l\Thing.lnk".into())), "the shortcut first: it carries arguments");
+    fn a_pin_with_an_app_id_starts_from_the_apps_folder() {
         let id = Pin { name: "Calc".into(), app_id: Some("Calc!App".into()), ..Default::default() };
         assert_eq!(Launch::of_pin(&id).map(|l| l.describe()), Some(r"shell:AppsFolder\Calc!App".into()));
-        assert_eq!(Pin::from_json(&json!({ "name": "Nothing" })), None, "a pin must start something");
     }
 }

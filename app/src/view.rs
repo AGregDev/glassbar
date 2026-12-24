@@ -3,13 +3,10 @@
 //! icons at 1.5 px, Figtree for text.
 
 use crate::draw::{Align, Color, Fit, Rect};
-use crate::glass;
 use crate::gfx::{Look, Warp};
 use crate::icons::icon;
 use crate::status::Net;
-use crate::ui::{App, Launcher, LSpot, Popup, PopupKind, PopupSpot, Spot, size};
-use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::*;
+use crate::ui::{App, Launcher, LSpot, PopupKind, PopupSpot, Spot, size};
 
 /// Every icon drawn (checked against `assets/icons.js` by a test).
 #[cfg_attr(not(test), allow(dead_code))]
@@ -540,7 +537,7 @@ pub fn draw_launcher(app: &mut App) {
     if rows.is_empty() && !app.entries.is_empty() {
         app.gfx.text("Nothing found", list.x, list.y + 24.0 * s, list.w, 14.0 * s, 400, DIM, Align::Center, 0, 0.0);
     } else if app.entries.is_empty() && !searching {
-        app.gfx.text("Reading the Start menu…", list.x, list.y + 24.0 * s, list.w, 14.0 * s, 400, DIM, Align::Center, 0, 0.0);
+        app.gfx.text(crate::os::READING_APPS, list.x, list.y + 24.0 * s, list.w, 14.0 * s, 400, DIM, Align::Center, 0, 0.0);
     }
     app.gfx.unclip();
     // The footer: Settings and Power, Windows' own.
@@ -587,16 +584,6 @@ pub fn popup_size(app: &mut App, kind: &PopupKind, s: f32) -> (f32, f32) {
     }
 }
 
-/// Unregisters the live window thumbnails.
-pub fn drop_thumbnails(p: &mut Popup) {
-    for t in p.thumbs.drain(..) {
-        // SAFETY: a thumbnail Glassbar registered.
-        unsafe {
-            let _ = DwmUnregisterThumbnail(t);
-        }
-    }
-}
-
 pub fn draw_popup(app: &mut App) {
     let Some(kind) = app.popup.kind.clone() else { return };
     let s = app.popup.scale;
@@ -638,7 +625,7 @@ pub fn draw_popup(app: &mut App) {
                 }
                 places.push((*hwnd, Rect::new(card.x + 8.0 * s, card.y + 34.0 * s, size::THUMB_W * s, size::THUMB_H * s)));
             }
-            place_thumbnails(&mut app.popup, &places);
+            crate::os::place_thumbnails(app, &places);
         }
         PopupKind::Overflow => {
             let hidden: Vec<String> = app.tray.iter().filter(|t| !t.promoted).map(|t| t.picture_key()).collect();
@@ -727,43 +714,15 @@ fn draw_menu(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
                 (None, false) => {}
             }
         }
-        let room = if l.toggle { 44.0 * s } else { 0.0 };
+        let room = if l.toggle { 44.0 * s } else if l.more { 18.0 * s } else { 0.0 };
         app.gfx.text(&l.text, x + MENU_TEXT_X * s, y + (h - 17.0 * s) / 2.0, rw - MENU_TEXT_X * s - 12.0 * s - room, 13.0 * s, 400, TEXT, Align::Left, 1, 0.0);
         if l.toggle {
             crate::panels::draw_switch(app, r.right() - 10.0 * s, y + h / 2.0, l.checked, false, s * 0.85);
         }
+        if l.more {
+            draw_icon(app, "chevronRight", Rect::new(r.right() - 24.0 * s, y + (h - 14.0 * s) / 2.0, 14.0 * s, 14.0 * s), DIM, s);
+        }
         hits.push((PopupSpot::Menu(n), r));
         y += h;
     }
-}
-
-/// Live previews of windows, drawn by DWM into the pop-up, each fitted into its place.
-fn place_thumbnails(p: &mut Popup, places: &[(isize, Rect)]) {
-    if p.thumbs.len() != places.len() {
-        drop_thumbnails(p);
-        for (hwnd, _) in places {
-            // SAFETY: registers a thumbnail of another window into our own.
-            if let Ok(t) = unsafe { DwmRegisterThumbnail(p.hwnd, HWND(*hwnd as *mut _)) } {
-                p.thumbs.push(t);
-            }
-        }
-    }
-    for (t, (_, r)) in p.thumbs.iter().zip(places) {
-        // SAFETY: asks DWM about a thumbnail we registered.
-        let src = unsafe { DwmQueryThumbnailSourceSize(*t) }.unwrap_or_default();
-        let (sw, sh) = (src.cx.max(1) as f32, src.cy.max(1) as f32);
-        let k = (r.w / sw).min(r.h / sh);
-        let (dw, dh) = (sw * k, sh * k);
-        let d = RECT { left: (r.x + (r.w - dw) / 2.0) as i32, top: (r.y + (r.h - dh) / 2.0) as i32, right: (r.x + (r.w + dw) / 2.0) as i32, bottom: (r.y + (r.h + dh) / 2.0) as i32 };
-        let props = DWM_THUMBNAIL_PROPERTIES { dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY, rcDestination: d, opacity: 255, fVisible: TRUE, fSourceClientAreaOnly: FALSE, ..Default::default() };
-        // SAFETY: updates our own thumbnail.
-        unsafe {
-            let _ = DwmUpdateThumbnailProperties(*t, &props);
-        }
-    }
-}
-
-/// Makes a window glass (dock, launcher, pop-up).
-pub fn glass(hwnd: HWND, small: bool) {
-    glass::make_glass(hwnd, TINT, small);
 }

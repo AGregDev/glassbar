@@ -2,7 +2,8 @@
 //! something to run, and searching files or the web. Ranking and the sums are plain functions,
 //! tested below.
 
-use crate::apps::{Entry, Launch};
+use crate::pins::{Entry, Launch};
+use crate::places::{self, SETTINGS, TOOLS, runnable};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -40,71 +41,6 @@ pub struct Found {
     /// A Lucide icon for rows that are not apps.
     pub glyph: &'static str,
 }
-
-/// Settings pages: name, other words people look for it by, `ms-settings:` page.
-const SETTINGS: &[(&str, &str, &str)] = &[
-    ("Settings", "control options preferences", ""),
-    ("Display", "screen resolution scale brightness monitor hdr", "display"),
-    ("Night light", "blue light warm", "nightlight"),
-    ("Sound", "audio volume speaker headphones microphone output input", "sound"),
-    ("Notifications", "alerts focus do not disturb", "notifications"),
-    ("Power & battery", "sleep energy saver battery", "powersleep"),
-    ("Storage", "disk space cleanup", "storagesense"),
-    ("Multitasking", "snap windows virtual desktops", "multitasking"),
-    ("Clipboard", "copy paste history", "clipboard"),
-    ("About", "pc name specs system info windows version", "about"),
-    ("Bluetooth & devices", "bluetooth pair airpods headphones devices", "bluetooth"),
-    ("Printers & scanners", "printer scanner", "printers"),
-    ("Mouse", "pointer cursor scroll", "mousetouchpad"),
-    ("Touchpad", "trackpad gestures", "devices-touchpad"),
-    ("Wi-Fi", "wireless network internet wifi", "network-wifi"),
-    ("Network & internet", "ethernet internet connection", "network-status"),
-    ("VPN", "vpn", "network-vpn"),
-    ("Proxy", "proxy", "network-proxy"),
-    ("Mobile hotspot", "hotspot tethering share internet", "network-mobilehotspot"),
-    ("Airplane mode", "flight mode", "network-airplanemode"),
-    ("Personalization", "theme look", "personalization"),
-    ("Background", "wallpaper desktop picture", "personalization-background"),
-    ("Colors", "dark mode light mode accent color", "colors"),
-    ("Themes", "theme", "themes"),
-    ("Lock screen", "lockscreen", "lockscreen"),
-    ("Fonts", "font typeface", "fonts"),
-    ("Taskbar", "system tray icons notification area overflow", "taskbar"),
-    ("Installed apps", "uninstall remove programs apps features", "appsfeatures"),
-    ("Default apps", "browser default open with", "defaultapps"),
-    ("Startup apps", "startup login boot", "startupapps"),
-    ("Accounts", "user account sign-in", "yourinfo"),
-    ("Sign-in options", "password pin windows hello fingerprint face", "signinoptions"),
-    ("Date & time", "clock time zone", "dateandtime"),
-    ("Language & region", "language keyboard layout region", "regionlanguage"),
-    ("Typing", "keyboard autocorrect spelling", "typing"),
-    ("Gaming", "game mode game bar", "gaming-gamebar"),
-    ("Accessibility", "ease of access narrator magnifier contrast", "easeofaccess"),
-    ("Privacy & security", "permissions camera location microphone", "privacy"),
-    ("Windows Security", "antivirus defender firewall virus", "windowsdefender"),
-    ("Windows Update", "updates patch upgrade", "windowsupdate"),
-    ("Recovery", "reset restore", "recovery"),
-    ("For developers", "developer mode", "developers"),
-];
-
-/// System tools: name, other words, what opens them, icon.
-const TOOLS: &[(&str, &str, &str, &str)] = &[
-    ("Task Manager", "processes performance kill end task", "taskmgr.exe", "app"),
-    ("File Explorer", "files folders explorer", "explorer.exe", "folder"),
-    ("Control Panel", "classic control panel", "control.exe", "settings"),
-    ("Device Manager", "drivers hardware devices", "devmgmt.msc", "settings"),
-    ("Disk Management", "partitions drives format volumes", "diskmgmt.msc", "settings"),
-    ("Services", "windows services", "services.msc", "settings"),
-    ("Event Viewer", "logs errors events", "eventvwr.msc", "settings"),
-    ("Registry Editor", "regedit registry", "regedit.exe", "settings"),
-    ("Terminal", "command prompt cmd powershell shell console", "wt.exe", "terminal"),
-    ("Command Prompt", "cmd console", "cmd.exe", "terminal"),
-    ("Run", "run dialog win r", "shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}", "arrowRight"),
-    ("Recycle Bin", "trash deleted", "shell:RecycleBinFolder", "trash"),
-    ("Downloads", "downloaded files", "shell:Downloads", "folder"),
-    ("Documents", "my documents", "shell:Personal", "folder"),
-    ("Pictures", "photos images", "shell:My Pictures", "folder"),
-];
 
 /// How well `name` (with `extra` words) answers `query`; 0 when it does not. Higher is better:
 /// the whole name, then its start, then the start of one of its words, then its initials
@@ -167,7 +103,7 @@ pub fn find(query: &str, entries: &[Entry], recent: &[String], web: &str) -> Vec
     for (name, extra, page) in SETTINGS {
         let s = score(name, extra, q);
         if s > 0 {
-            out.push((s, Found { name: (*name).into(), kind: Kind::Setting, launch: Launch::Open(format!("ms-settings:{page}")), entry: None, glyph: "settings" }));
+            out.push((s, Found { name: (*name).into(), kind: Kind::Setting, launch: places::setting(page), entry: None, glyph: "settings" }));
         }
     }
     for (name, extra, target, glyph) in TOOLS {
@@ -177,7 +113,7 @@ pub fn find(query: &str, entries: &[Entry], recent: &[String], web: &str) -> Vec
         }
         let s = score(name, extra, q);
         if s > 0 {
-            out.push((s, Found { name: (*name).into(), kind: Kind::Tool, launch: Launch::Open((*target).into()), entry: None, glyph }));
+            out.push((s, Found { name: (*name).into(), kind: Kind::Tool, launch: places::tool(target), entry: None, glyph }));
         }
     }
     out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
@@ -185,17 +121,11 @@ pub fn find(query: &str, entries: &[Entry], recent: &[String], web: &str) -> Vec
     if runnable(q) {
         rows.push(Found { name: format!("Run {q}"), kind: Kind::Run, launch: Launch::Open(q.into()), entry: None, glyph: "arrowRight" });
     }
-    rows.push(Found { name: format!("Search files for \"{q}\""), kind: Kind::Files, launch: Launch::Open(format!("search-ms:query={}&", encode(q))), entry: None, glyph: "file" });
+    rows.push(Found { name: format!("Search files for \"{q}\""), kind: Kind::Files, launch: places::files(q), entry: None, glyph: "file" });
     if !web.is_empty() {
         rows.push(Found { name: format!("Search the web for \"{q}\""), kind: Kind::Web, launch: Launch::Open(web.replace("%s", &encode(q))), entry: None, glyph: "globe" });
     }
     rows
-}
-
-/// Whether text looks like something to run or open: a path, an address, or a command.
-pub fn runnable(q: &str) -> bool {
-    let l = q.to_lowercase();
-    l.contains(":\\") || l.starts_with("\\\\") || l.starts_with("http://") || l.starts_with("https://") || l.starts_with("www.") || l.starts_with("shell:") || l.starts_with("ms-settings:") || l.ends_with(".exe") || l.ends_with(".msc") || l.starts_with('%')
 }
 
 /// Percent-encodes text for a URL or a search-ms query.
@@ -326,6 +256,7 @@ mod tests {
         assert_eq!(score("Sound", "audio volume", "vo"), 0, "but not from two letters");
     }
 
+    #[cfg(windows)]
     #[test]
     fn find_lists_apps_settings_tools_and_searches() {
         let entries = vec![entry("Calculator", "Calc!App"), entry("Discord", "Discord"), entry("Notepad", "Note!App")];
@@ -374,6 +305,7 @@ mod tests {
         assert_eq!(rows[0].name, "2+2 = 4");
     }
 
+    #[cfg(windows)]
     #[test]
     fn paths_and_addresses_can_be_run() {
         assert!(runnable(r"C:\Windows"));

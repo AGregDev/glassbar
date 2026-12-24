@@ -141,6 +141,10 @@ impl Icon {
     pub fn picture_key(&self) -> String {
         format!("tray:{}:{}:{}", self.owner, self.uid, self.picture)
     }
+    /// Its picture as premultiplied BGRA (for the renderer).
+    pub fn pixels(&self) -> Option<(u32, u32, Vec<u8>)> {
+        pixels(self.hicon)
+    }
     fn same(&self, n: &Notify) -> bool {
         match (self.guid, n.guid) {
             (Some(a), Some(b)) => a == b,
@@ -517,8 +521,8 @@ fn send(icon: &Icon, m: u32, x: i32, y: i32) {
     }
 }
 
-/// An icon's picture as premultiplied BGRA (for the renderer).
-pub fn pixels(hicon: isize) -> Option<(u32, u32, Vec<u8>)> {
+/// An icon's picture as premultiplied BGRA.
+fn pixels(hicon: isize) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
     // SAFETY: WIC objects created and released here; the buffer is sized from the reported size.
