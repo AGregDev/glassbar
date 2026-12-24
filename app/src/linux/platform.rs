@@ -78,11 +78,11 @@ pub fn start(mut c: Command) -> bool {
     }
 }
 
-/// Clears away programs we started that have ended.
-pub fn reap() {
-    if let Ok(mut g) = STARTED.lock() {
-        g.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-    }
+/// Clears away programs we started that have ended. Returns whether one still runs.
+pub fn reap() -> bool {
+    let Ok(mut g) = STARTED.lock() else { return false };
+    g.retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+    !g.is_empty()
 }
 
 /// A command that runs what follows in a systemd scope of its own, as Plasma starts apps: they

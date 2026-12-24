@@ -133,6 +133,9 @@ c 'K5 the Meta key puts the launcher away' 'until_true 3 "! launcher_open"'
 p keys meta; until_true 3 launcher_open; pause 300
 p keys esc
 c 'K6 so does Esc, and the program that was in front has the keyboard again' 'until_true 3 "! launcher_open" && until_true 3 "in_front org.kde.kcalc"'
+p keys meta+s
+c 'K9 Meta+S opens it too' 'until_true 3 launcher_open' '=grep "shortcuts are ours" "$LOG"'
+p keys esc; until_true 3 '! launcher_open'; pause 300
 p keys meta+e
 c 'K7 Meta with another key works as before: Meta+E opens the file manager' 'until_true 20 "open_window org.kde.dolphin" && ! launcher_open'
 pause 1500

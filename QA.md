@@ -36,11 +36,13 @@ A release passes all of these:
      notifications while the panel is away (N); the edge of the screen and full-screen windows
      (E); the live glass (L); windows, previews and the panels (W); always shown (S); tray, sound,
      music (T, M); processor time and memory (F); uninstalling (U);
-   - both on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6, which has no live glass);
+   - `qa/screens.sh`: the same installed program on two screens, one at 150 %, and one that goes
+     and comes back (Z);
+   - all three on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6, which has no live glass);
    - `qa/vm.sh`: a virtual computer with Arch, from the sign-in on: the setup run by a service, as
      a first start would (I), a keyboard and a pointer of its own (K, E), a restart from the power
-     menu (P), Wi-Fi (N), a controller, also while Sofa runs (C), the lock screen (L), KWin
-     crashing (W), signing out (O), uninstalling (U).
+     menu (P), Wi-Fi (N), a controller, also while Sofa runs (C), the only screen switched off and
+     on (D), the lock screen (L), KWin crashing (W), signing out (O), uninstalling (U).
 6. After a release, the `Published` workflow: the published AppImage through `qa/desktop.sh`, and
    the bundle's contents.
 

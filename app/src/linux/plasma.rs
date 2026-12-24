@@ -1,6 +1,7 @@
 //! Glassbar in Plasma's place, while it runs: Plasma's own panel is out of sight, and the keys
 //! that open its launcher and switch between its tasks (Meta alone, Meta+1 to 9, unless the
-//! person set others) are answered here. And always given back.
+//! person set others) are answered here. And always given back. Meta+S opens our launcher too,
+//! unless something else has that key.
 //!
 //! The panel: Plasma's scripting interface moves it to a screen that does not exist. It keeps
 //! its widgets and settings, and comes back the same way. Only a panel along the bottom or one
@@ -110,7 +111,7 @@ pub fn heard(m: &Message) {
         Some("wallpaperChanged") => tell(Job::Wallpaper),
         Some("globalShortcutPressed") => {
             if let Ok((_, action, _)) = m.body().deserialize::<(String, String, i64)>()
-                && let Some(n) = (0..=9).find(|n| ours(*n)[1] == action)
+                && let Some(n) = if action == SEARCH[1] { Some(0) } else { (0..=9).find(|n| ours(*n)[1] == action) }
             {
                 crate::post(os::id(os::MAIN), WM_KEY, n);
             }
@@ -311,7 +312,12 @@ fn take(data: &Path) {
             crate::log(&format!("key {n}: {e}"));
         }
     }
-    crate::log(&format!("{} of Plasma's shortcuts are ours", keys.len()));
+    let search: Keys = (vec![META_S, 0, 0, 0],);
+    let free = accel("globalShortcutAvailable", &(&search, SEARCH[0])).ok().and_then(|m| m.body().deserialize::<bool>().ok()).unwrap_or(false);
+    if free && let Err(e) = accel("doRegister", &(&SEARCH[..],)).and_then(|_| accel("setShortcutKeys", &(&SEARCH[..], &[search][..], PRESENT | AS_GIVEN))) {
+        crate::log(&format!("Meta+S: {e}"));
+    }
+    crate::log(&format!("{} of Plasma's shortcuts are ours{}", keys.len(), if free { ", and Meta+S" } else { "" }));
     if replaced.is_empty() {
         return;
     }
@@ -426,6 +432,7 @@ pub fn restore(data: &Path) -> bool {
             crate::log(&format!("key {n}: {e}"));
         }
     }
+    let _ = accel("setInactive", &(&SEARCH[..],)).and_then(|_| accel("unregister", &(SEARCH[0], SEARCH[1])));
     let mut done = true;
     if !taken.panels.is_empty()
         && let Err(e) = script(&back(&taken.panels))
@@ -479,6 +486,11 @@ fn ours(n: usize) -> [String; 4] {
         n => ["glassbar".into(), format!("app {n}"), "Glassbar".into(), format!("Open app {n} on the dock")],
     }
 }
+
+/// Ours for a key Plasma has no use for: the launcher opens with it as Windows' search does.
+const SEARCH: [&str; 4] = ["glassbar", "search", "Glassbar", "Open the launcher to search"];
+/// As Qt numbers it.
+const META_S: i32 = 0x1000_0000 | 0x53;
 
 /// The keys an action has now.
 fn keys_of(action: &[String; 4]) -> Vec<Keys> {

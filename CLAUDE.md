@@ -37,6 +37,7 @@ cargo build --release && cargo build --release --example poke  # poke: the QA's 
 packaging/linux/build-appimage.sh target/release/glassbar      # dist/Glassbar-Setup-<version>-x86_64.AppImage
 qa/qa.sh target/release/glassbar target/release/examples/poke  # automated QA in a KWin of its own
 qa/desktop.sh dist/Glassbar-Setup-*.AppImage target/release/examples/poke  # the installed build in a real Plasma
+qa/screens.sh dist/Glassbar-Setup-*.AppImage target/release/examples/poke  # two screens, other scales, one unplugged
 qa/vm.sh dist/Glassbar-Setup-*.AppImage                        # sign-in, restart, Wi-Fi, pads, in a virtual computer
 ```
 
@@ -103,7 +104,7 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 | `qa/qa.ps1`, `qa/desktop.ps1` | the automated QA run and the desktop checks |
 | `qa/media.ps1` | the README pictures: QA run over a drawn backdrop, shots placed on it, `docs/screenshots/*.jpg` and `docs/demo.webp` (needs ffmpeg) |
 | `qa/glass-sample.ps1` | renders the dock's glass from this PC's wallpaper to `shots\` (for working on the look) |
-| `qa/qa.sh`, `qa/desktop.sh`, `qa/vm.sh` | the same for Linux: the QA run, the installed build in a real Plasma, a virtual computer; `qa/nested.sh` has what they share |
+| `qa/qa.sh`, `qa/desktop.sh`, `qa/screens.sh`, `qa/vm.sh` | the same for Linux: the QA run, the installed build in a real Plasma, on several screens, a virtual computer; `qa/nested.sh` has what they share |
 | `packaging/linux/build-appimage.sh` | the Linux setup file |
 
 `app/src/linux/`: `app` (the loop, modes, single instance), `wl` (Wayland: our layer surfaces,

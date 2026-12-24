@@ -53,7 +53,8 @@ panel for the taskbar, its tray, its System Settings, Spectacle and System Monit
 own. What is different:
 
 - **Plasma keeps what is Plasma's.** The panel along the bottom (and any that lists windows) is
-  out of sight and Meta and Meta+1…9 are the dock's while it runs; a bar along the top stays.
+  out of sight and Meta, Meta+S and Meta+1…9 are the dock's while it runs; a bar along the top
+  stays.
   Notifications are Plasma's own, in their corner. The panel, the keys and the notifications'
   place come back on quitting, on uninstall, and if Glassbar is killed or keeps crashing.
 - **Installed by one file, for one person.** The AppImage asks nothing and needs no root. It

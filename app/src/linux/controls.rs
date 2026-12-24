@@ -447,8 +447,10 @@ pub fn join_wlan(net: &Wlan, hwnd: isize) {
         let done = if net.saved {
             bus::call(bus::system(), NM, NM_PATH, NM, "ActivateConnection", &(object(&net.profile), object(&net.device), object("/")))
         } else {
-            // (NetworkManager fills in the rest from the access point.)
-            let settings = HashMap::<&str, HashMap<&str, Value<'_>>>::new();
+            // (NetworkManager fills in the rest from the access point. A connection for everyone
+            // on the computer takes the password of someone who runs it; one's own does not.)
+            let own = std::env::var("USER").map(|u| HashMap::from([("permissions", Value::from(vec![format!("user:{u}:")]))]));
+            let settings: HashMap<_, _> = own.into_iter().map(|c| ("connection", c)).collect();
             let once = HashMap::from([("persist", Value::from("volatile"))]);
             bus::call(bus::system(), NM, NM_PATH, NM, "AddAndActivateConnection2", &(settings, object(&net.device), object(&net.point), once))
         };

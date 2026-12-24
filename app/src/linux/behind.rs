@@ -39,9 +39,9 @@ struct Watch {
     id: u64,
     band: RECT,
     /// The same in KWin's logical pixels (whole ones, so it may reach a little further), and
-    /// where the picture of that starts on the plane.
+    /// the part of the plane that is.
     at: (i32, i32, i32, i32),
-    from: (i32, i32),
+    from: RECT,
     due: f64,
     changed: f64,
     /// The newest picture: its number, its part of the plane, its pixels.
@@ -177,12 +177,10 @@ impl Drop for Behind {
     }
 }
 
-/// A part of the plane in KWin's whole logical pixels, and where that starts on the plane.
-#[allow(clippy::type_complexity)]
-fn whole(band: RECT) -> Option<((i32, i32, i32, i32), (i32, i32))> {
+/// A part of the plane in KWin's whole logical pixels, and the part of the plane that is.
+fn whole(band: RECT) -> Option<((i32, i32, i32, i32), RECT)> {
     let at = wl::to_desktop(band)?;
-    let r = wl::from_desktop(band.left, at)?;
-    Some((at, (r.left, r.top)))
+    Some((at, wl::from_desktop(band.left, at)?))
 }
 
 /// Something may have changed on the screen: look again soon.
@@ -238,7 +236,7 @@ fn pause(still: f64) -> f64 {
 }
 
 enum Job {
-    Watch(u64, RECT, (i32, i32, i32, i32), (i32, i32)),
+    Watch(u64, RECT, (i32, i32, i32, i32), RECT),
     Preview(isize, String, (usize, usize)),
 }
 
@@ -261,7 +259,7 @@ fn run() {
         drop(w);
         match job {
             Job::Watch(id, band, at, from) => {
-                let taken = shot::area(at).map(|s| cut(&s, (band.left - from.0, band.top - from.1), band));
+                let taken = shot::area(at).map(|s| cut(&own_scale(s, from), (band.left - from.left, band.top - from.top), band));
                 w = work();
                 let now = crate::now();
                 let Some(x) = w.watches.iter_mut().find(|x| x.id == id) else { continue };
@@ -298,6 +296,13 @@ fn run() {
             }
         }
     }
+}
+
+/// The picture of `part` in that screen's own pixels: where the screens differ, KWin takes every
+/// picture in the finest scale among them.
+fn own_scale(s: shot::Shot, part: RECT) -> shot::Shot {
+    let (w, h) = ((part.right - part.left).max(1) as usize, (part.bottom - part.top).max(1) as usize);
+    if s.w <= w + 1 && s.h <= h + 1 { s } else { shrink(&s, (w, h)) }
 }
 
 /// The part of a picture that shows `band`, `at` from its corner (its last pixels go on past its
@@ -365,6 +370,15 @@ mod tests {
         assert_eq!(cut(&s, (2, 1), band), [2, 1, 0, 255, 3, 1, 0, 255, 4, 1, 0, 255, 2, 2, 0, 255, 3, 2, 0, 255, 4, 2, 0, 255]);
         // One pixel short on the right and at the bottom: the last ones go on.
         assert_eq!(cut(&s, (4, 3), band), [4, 3, 0, 255, 5, 3, 0, 255, 5, 3, 0, 255, 4, 3, 0, 255, 5, 3, 0, 255, 5, 3, 0, 255]);
+    }
+
+    #[test]
+    fn a_picture_in_another_screens_scale_is_made_this_ones() {
+        let part = |w, h| RECT { left: 7, top: 9, right: 7 + w, bottom: 9 + h };
+        assert_eq!(own_scale(picture(12, 6), part(8, 4)), shrink(&picture(12, 6), (8, 4)));
+        // Its own already, or a pixel off by rounding.
+        assert_eq!(own_scale(picture(8, 4), part(8, 4)), picture(8, 4));
+        assert_eq!(own_scale(picture(9, 4), part(8, 4)), picture(9, 4));
     }
 
     #[test]

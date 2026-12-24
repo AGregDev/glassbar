@@ -253,19 +253,27 @@ key meta_l
 c 'D4 the Meta key opens the launcher' 'until_true 5 launcher_open'
 key esc
 
-# ---------------------------------------------------------------- the lock screen
-move 960 400
-g 'loginctl lock-sessions'
-until_true 10 'g "pgrep -f kscreenlocker_greet > /dev/null"'
+# ---------------------------------------------------------------- the lock screen, sleep
+# (Its power menu: Lock, Sign out, Sleep, Restart, Shut down.)
+power() { point Control; click left; sleep 1; on_panel 'popup Tile(5)'; sleep 0.8; on_panel "popup Power($1)"; }
+locked() { g 'pgrep -f kscreenlocker_greet > /dev/null'; }
+power 0
+c 'L1 Lock in the power menu locks the screen' 'until_true 10 locked'
 sleep 2
 move 960 $((H - 1)); sleep 1
 key meta_l; sleep 1
-c 'L1 nothing of Glassbar comes up over the lock screen' '! launcher_open && ! jt ".docks[0].shown"'
+c 'L2 nothing of Glassbar comes up over it' '! launcher_open && ! jt ".docks[0].shown"'
 shot locked 0.5
 key esc; sleep 1
 type_text $PASSWORD; key ret
-c 'L2 after it, all is as before' 'until_true 10 "! g \"pgrep -f kscreenlocker_greet > /dev/null\"" && sleep 1 && key meta_l && until_true 5 launcher_open'
+c 'L3 after it, all is as before' 'until_true 10 "! locked" && sleep 1 && key meta_l && until_true 5 launcher_open'
 key esc
+# (This computer only says that it sleeps: its screen would not wake.)
+g 'sudo mkdir -p /etc/systemd/system/systemd-suspend.service.d && printf "[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/slept\n" | sudo tee /etc/systemd/system/systemd-suspend.service.d/qa.conf > /dev/null; sudo systemctl daemon-reload'
+power 2
+c 'L4 Sleep in the power menu sends the computer to sleep' 'until_true 15 "g \"[ -e /run/slept ]\""'
+sleep 3
+c 'L5 awake again, Glassbar runs and its dock comes' 'runs && until_true 5 at_edge'
 
 # ---------------------------------------------------------------- KWin starts again
 sleep 45 # (Glassbar comes back by itself when it ran for a minute.)
@@ -282,8 +290,8 @@ key esc
 
 # ---------------------------------------------------------------- signing out and in
 SESSION=$(g 'loginctl list-sessions --no-legend | grep seat0 | awk "{print \$1}"')
-g 'qdbus6 org.kde.Shutdown /Shutdown org.kde.Shutdown.logout' > /dev/null 2>&1
-c 'O1 signing out ends the session at once' 'until_true 40 "! g \"loginctl list-sessions --no-legend | grep -q \\\"^ *$SESSION .*seat0\\\"\""' "$SESSION"
+power 1
+c 'O1 Sign out in the power menu ends the session at once' 'until_true 40 "! g \"loginctl list-sessions --no-legend | grep -q \\\"^ *$SESSION .*seat0\\\"\""' "$SESSION"
 plasma_up
 c 'O2 signed in again, Glassbar is there, the panel is not, notifications have their place' 'until_true 40 runs && until_true 30 "notifies && panel_away"' '=echo "$(pid) $(panels)"'
 c 'O3 once' '[ "$(g "pgrep -c -x glassbar")" -le 2 ]' "$(g 'pgrep -a -x glassbar' | tr '\n' ' ')"

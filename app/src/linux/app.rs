@@ -756,6 +756,12 @@ fn setup() -> ExitCode {
     match install::install(autostart) {
         Ok(target) => {
             platform::run(&[target.to_string_lossy().into_owned()], None, "glassbar");
+            // A service may have run this setup, and systemd ends with it whatever is still in
+            // it: Glassbar has left it for a scope of its own once it runs.
+            let started = Instant::now();
+            while platform::reap() && !runs() && started.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             println!("Glassbar {VERSION} is installed: {}", target.display());
             ExitCode::SUCCESS
         }

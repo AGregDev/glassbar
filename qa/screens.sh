@@ -72,6 +72,7 @@ p keys esc; pause 300
 off 1; until_true 4 '! shown 1'
 edge 0
 c 'Z6 the first screen has its own' 'until_true 3 "shown 0" && ! shown 1' '=j ".docks | tojson"'
+shot first-dock 900
 p move $(at 0 'Launcher') , wait 200 , click left
 c 'Z7 and the launcher opens there' 'until_true 3 launcher_open && [ "$(launcher_on)" = 0 ]' '=launcher_on'
 p keys esc; pause 300
