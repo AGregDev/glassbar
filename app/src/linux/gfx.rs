@@ -894,6 +894,11 @@ impl Gfx {
         Some(fade)
     }
 
+    /// Whether an image finished loading in the last 250 ms (so frames should keep coming).
+    pub fn fading(&self) -> bool {
+        self.images.values().any(|s| matches!(s, Slot::Ready { ready_at, .. } if self.now - ready_at < 260.0))
+    }
+
     /// Gives the glass's memory back while the docks are away: the blurred pictures, the maps'
     /// masks and the text layouts go. Icons stay (they would blink coming back).
     pub fn release_glass(&mut self) {

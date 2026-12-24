@@ -32,7 +32,7 @@ pub fn wallpaper(screen: &Screen) -> (Option<String>, Position, [u8; 3]) {
 
 /// Whether the person's colours are dark: some wallpapers have a second set of pictures for that.
 fn dark() -> bool {
-    let c = desktop::kde_setting("[Colors:Window]", "BackgroundNormal").unwrap_or_default();
+    let c = desktop::kde_setting("kdeglobals", "[Colors:Window]", "BackgroundNormal").unwrap_or_default();
     let c: Vec<u32> = c.split(',').filter_map(|n| n.trim().parse().ok()).collect();
     // (The weights and the limit are those of Plasma's own test.)
     matches!(c[..], [r, g, b, ..] if (r * 11 + g * 16 + b * 5) / 32 < 192)
@@ -74,7 +74,7 @@ fn distance(size: (i32, i32), screen: (i32, i32)) -> f64 {
 
 /// The wallpaper of the person's global theme.
 fn own_wallpaper() -> Option<PathBuf> {
-    let theme = desktop::kde_setting("[KDE]", "LookAndFeelPackage").unwrap_or_else(|| "org.kde.breeze.desktop".into());
+    let theme = desktop::kde_setting("kdeglobals", "[KDE]", "LookAndFeelPackage").unwrap_or_else(|| "org.kde.breeze.desktop".into());
     let find = |rest: &str| desktop::data_dirs().into_iter().map(|d| d.join(rest)).find(|p| p.exists());
     let named = find(&format!("plasma/look-and-feel/{theme}/contents/defaults")).and_then(|f| desktop::ini_value(&std::fs::read_to_string(f).ok()?, "[Wallpaper]", "Image"));
     named.and_then(|n| find(&format!("wallpapers/{n}"))).or_else(|| find("wallpapers/Next"))

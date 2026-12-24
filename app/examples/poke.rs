@@ -1,11 +1,12 @@
 //! Moves the pointer, presses keys and takes pictures in a nested KWin, for the Linux QA runs
-//! (`qa/qa.sh`, `qa/plasma.sh`), through KWin's fake input and screenshot interfaces. It is not
+//! (`qa/qa.sh`, `qa/desktop.sh`), through KWin's fake input and screenshot interfaces. It is not
 //! part of Glassbar and does nothing on Windows.
 //!
 //!     cargo run --example poke -- move 800 890 , wait 300 , click left
 //!
 //! Without a command it reads such lines from its input and answers each with "ok": the mouse
-//! and the keyboard it stands for stay plugged in between them.
+//! and the keyboard it stands for stay plugged in between them. "kwin <expression>" is answered
+//! with what the expression is worth in KWin's scripting, as JSON.
 
 #[cfg(not(target_os = "linux"))]
 fn main() {}
@@ -26,6 +27,7 @@ mod kwin {
     use std::collections::HashMap;
     use std::io::{BufRead, Read, Write};
     use std::os::fd::{AsFd, OwnedFd};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::time::Duration;
     use wayland_client::globals::{GlobalListContents, registry_queue_init};
     use wayland_client::protocol::wl_registry;
@@ -44,6 +46,19 @@ mod kwin {
         input: OrgKdeKwinFakeInput,
         queue: EventQueue<State>,
         bus: Option<zbus::blocking::Connection>,
+        /// What KWin's scripts say to us, and how many were asked.
+        said: Option<Receiver<String>>,
+        asked: u32,
+    }
+
+    /// Where a script in KWin leaves its answer.
+    struct Ear(Sender<String>);
+
+    #[zbus::interface(name = "glassbar.Poke")]
+    impl Ear {
+        fn say(&self, text: String) {
+            let _ = self.0.send(text);
+        }
     }
 
     /// Keys by the names the scripts use, as the kernel numbers them.
@@ -71,7 +86,31 @@ mod kwin {
             let input: OrgKdeKwinFakeInput = globals.bind(&queue.handle(), 4..=5, ()).map_err(|e| format!("KWin's fake input: {e}"))?;
             input.authenticate("Glassbar QA".into(), "Automated tests".into());
             queue.roundtrip(&mut State).map_err(|e| e.to_string())?;
-            Ok(Hands { input, queue, bus: zbus::blocking::Connection::session().ok() })
+            Ok(Hands { input, queue, bus: zbus::blocking::Connection::session().ok(), said: None, asked: 0 })
+        }
+
+        /// What an expression is worth in KWin's scripting, as JSON.
+        fn ask(&mut self, expression: &str) -> Result<String, String> {
+            let bus = self.bus.as_ref().ok_or("no session bus")?;
+            if self.said.is_none() {
+                let (tx, rx) = channel();
+                bus.object_server().at("/poke", Ear(tx)).map_err(|e| e.to_string())?;
+                self.said = Some(rx);
+            }
+            let (said, me) = (self.said.as_ref().ok_or("no ear")?, bus.unique_name().ok_or("no name on the bus")?);
+            self.asked += 1;
+            let name = format!("glassbar-poke-{}-{}", std::process::id(), self.asked);
+            let file = std::env::temp_dir().join(format!("{name}.js"));
+            let script = format!("callDBus(\"{me}\", \"/poke\", \"glassbar.Poke\", \"Say\", (() => {{ try {{ return JSON.stringify({expression}) }} catch (e) {{ return JSON.stringify(String(e)) }} }})());\n");
+            std::fs::write(&file, script).map_err(|e| e.to_string())?;
+            let scripting = ("/Scripting", "org.kde.kwin.Scripting");
+            let load = bus.call_method(Some("org.kde.KWin"), scripting.0, Some(scripting.1), "loadScript", &(file.to_string_lossy(), &name)).map_err(|e| e.to_string())?;
+            let id: i32 = load.body().deserialize().map_err(|e| e.to_string())?;
+            let ran = bus.call_method(Some("org.kde.KWin"), format!("/Scripting/Script{id}"), Some("org.kde.kwin.Script"), "run", &());
+            let answer = ran.map_err(|e| e.to_string()).and_then(|_| said.recv_timeout(Duration::from_secs(5)).map_err(|_| "KWin's script said nothing".into()));
+            let _ = bus.call_method(Some("org.kde.KWin"), scripting.0, Some(scripting.1), "unloadScript", &(&name,));
+            let _ = std::fs::remove_file(file);
+            answer
         }
 
         /// One command; the pointer's places are in the desktop's logical pixels.
@@ -177,14 +216,18 @@ mod kwin {
 
     pub fn run() -> Result<(), String> {
         let mut hands = Hands::new()?;
+        let mut answer = |line: &str| match line.strip_prefix("kwin ") {
+            Some(expression) => hands.ask(expression),
+            None => hands.line(line).map(|_| "ok".to_owned()),
+        };
         let args: Vec<String> = std::env::args().skip(1).collect();
         if !args.is_empty() {
-            return hands.line(&args.join(" "));
+            return answer(&args.join(" ")).map(|a| println!("{a}"));
         }
         for line in std::io::stdin().lock().lines() {
-            let done = hands.line(&line.map_err(|e| e.to_string())?);
+            let done = answer(&line.map_err(|e| e.to_string())?);
             let mut out = std::io::stdout();
-            let _ = writeln!(out, "{}", done.as_ref().err().map_or("ok", String::as_str));
+            let _ = writeln!(out, "{}", done.unwrap_or_else(|e| e));
             let _ = out.flush();
         }
         Ok(())

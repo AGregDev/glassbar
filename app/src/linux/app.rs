@@ -259,6 +259,10 @@ fn timer(app: &mut App, t: Timer) {
         Timer::Anim => {
             stop_timer(t);
             app.dirty_bars();
+            if app.gfx.fading() {
+                app.launcher.dirty = true;
+                app.popup.dirty = true;
+            }
         }
     }
 }
@@ -726,24 +730,15 @@ pub fn main() -> ExitCode {
         return setup();
     }
     let signin = has("--signin");
-    // (A fault of Glassbar's own ends here too: the guard starts it again, or gives Plasma its
-    // panel back.)
-    match std::panic::catch_unwind(|| run(qa_run, has("--log"), signin)) {
-        Ok(Ok(())) => ExitCode::SUCCESS,
-        Ok(Err(e)) => {
+    match run(qa_run, has("--log"), signin) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
             log(&format!("error: {e}"));
             if !qa_run {
                 plasma::restore(&store::data_dir());
                 if !signin {
                     say(&e);
                 }
-            }
-            ExitCode::FAILURE
-        }
-        Err(_) => {
-            log("error: Glassbar stopped at a fault of its own");
-            if !qa_run {
-                plasma::mark_crashed();
             }
             ExitCode::FAILURE
         }
@@ -850,6 +845,8 @@ fn load_pins(app: &mut App) {
             app.store.set_list(FROM_WINDOWS, old);
             app.store.set_list("pins", Vec::new());
             app.store.set_top("imported", Json::Bool(true));
+            // (Apps opened lately, by their names on Windows.)
+            app.store.set_list("recent", Vec::new());
         }
         app.store.flush();
     }
@@ -1068,6 +1065,9 @@ fn go(app: &mut App, bell: &Bell, mine: &Instance, signals: Option<&OwnedFd>) ->
             if now() >= drawn + DRAW_EVERY {
                 draw_all(app);
                 drawn = now();
+                if app.gfx.fading() {
+                    start_anim_timer(app.main);
+                }
                 if !app.animating {
                     icon_places(app);
                 }

@@ -305,18 +305,18 @@ pub fn program_file(e: &Entry) -> Option<PathBuf> {
 
 // ---------- Icons ----------
 
-/// One of the settings KDE's programs share (`kdeglobals`): the person's, else what their global
-/// theme or their distribution set.
-pub fn kde_setting(group: &str, key: &str) -> Option<String> {
-    let mut files = vec![config_home().join("kdeglobals"), config_home().join("kdedefaults/kdeglobals")];
+/// A setting of KDE's programs, from one of their files (`kdeglobals` has those they share): the
+/// person's, else what their global theme or their distribution set.
+pub fn kde_setting(file: &str, group: &str, key: &str) -> Option<String> {
+    let mut files = vec![config_home().join(file), config_home().join("kdedefaults").join(file)];
     let sys = std::env::var("XDG_CONFIG_DIRS").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/etc/xdg".into());
-    files.extend(sys.split(':').map(|d| Path::new(d).join("kdeglobals")));
+    files.extend(sys.split(':').map(|d| Path::new(d).join(file)));
     files.iter().find_map(|f| ini_value(&std::fs::read_to_string(f).ok()?, group, key))
 }
 
 /// The theme Plasma draws icons from, with the themes it inherits from, ending with hicolor.
 fn themes(bases: &[PathBuf]) -> Vec<String> {
-    let first = kde_setting("[Icons]", "Theme");
+    let first = kde_setting("kdeglobals", "[Icons]", "Theme");
     let mut out: Vec<String> = Vec::new();
     let mut queue: Vec<String> = first.into_iter().collect();
     queue.extend(["breeze-dark".to_owned(), "breeze".to_owned(), "Adwaita".to_owned()]);
@@ -356,6 +356,33 @@ pub fn ini_value(text: &str, group: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The text of an INI file with that key set (None takes it out), the rest as it was.
+pub fn with_ini_value(text: &str, group: &str, key: &str, value: Option<&str>) -> String {
+    let new = value.map(|v| format!("{key}={v}"));
+    let mut out: Vec<String> = Vec::new();
+    let (mut inside, mut there) = (false, false);
+    for l in text.lines() {
+        let t = l.trim();
+        if t.starts_with('[') {
+            inside = t == group;
+            out.push(l.to_owned());
+            if inside && !there {
+                there = true;
+                out.extend(new.clone());
+            }
+        } else if !inside || t.split_once('=').is_none_or(|(k, _)| k.trim() != key) {
+            out.push(l.to_owned());
+        }
+    }
+    if let Some(new) = new.filter(|_| !there) {
+        if out.last().is_some_and(|l| !l.trim().is_empty()) {
+            out.push(String::new());
+        }
+        out.extend([group.to_owned(), new]);
+    }
+    out.iter().map(|l| format!("{l}\n")).collect()
 }
 
 /// A theme's folders, the largest icons first: each with their size, and whether they are
@@ -597,6 +624,11 @@ mod tests {
         let t = "[General]\nTheme=no\n[Icons]\nTheme = breeze-dark\nOther=1\n";
         assert_eq!(ini_value(t, "[Icons]", "Theme").as_deref(), Some("breeze-dark"));
         assert_eq!(ini_value(t, "[Icons]", "Nothing"), None);
+        let new = "[General]\nTheme=no\n[Icons]\nTheme=oxygen\nOther=1\n";
+        assert_eq!(with_ini_value(t, "[Icons]", "Theme", Some("oxygen")), new);
+        assert_eq!(with_ini_value(new, "[Icons]", "Theme", None), "[General]\nTheme=no\n[Icons]\nOther=1\n");
+        assert_eq!(with_ini_value("[A]\nx=1", "[B]", "y", Some("2")), "[A]\nx=1\n\n[B]\ny=2\n");
+        assert_eq!(with_ini_value("", "[B]", "y", Some("2")), "[B]\ny=2\n");
         let dock = |vector, size| worth(vector, size, false);
         assert!(dock(true, 48) > dock(false, 256) && dock(false, 512) > dock(true, 48) && dock(false, 64) < dock(true, 16));
         let tray = |vector, size| worth(vector, size, true);

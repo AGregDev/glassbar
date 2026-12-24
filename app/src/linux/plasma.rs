@@ -6,6 +6,9 @@
 //! its widgets and settings, and comes back the same way (or by itself when Plasma starts again).
 //! Only a panel along the bottom or one that lists windows goes: a bar along the top stays.
 //!
+//! Its notifications: as they come, they show beside their icon in that panel, and without it
+//! in the wrong corner. So Plasma is told the corner by name meanwhile, unless the person chose one.
+//!
 //! The keys: the shortcut service, a part of KWin, is told that Plasma's two uses of them are
 //! not there at the moment, and ours are. The shortcuts saved in System Settings do not change.
 //!
@@ -17,14 +20,16 @@
 //! The thread `plasma` does this when Plasma's shell comes up (again), and reads the desktop's
 //! wallpaper when it changes. A QA run does not start it.
 
-use crate::linux::{app, bus, proc, wake};
+use crate::linux::{app, bus, desktop, proc, wake};
 use crate::{os, platform, store};
 use serde_json::{Value as Json, json};
+use std::ffi::CString;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -60,6 +65,7 @@ static BUSY: Mutex<()> = Mutex::new(());
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 pub fn start() {
+    mark_faults();
     let (tx, rx) = channel();
     let _ = tx.send(Job::Shell);
     if let Ok(mut e) = EARS.lock() {
@@ -167,28 +173,34 @@ const FILE: &str = "plasma.json";
 /// A screen no computer has: a panel there is not shown.
 const NOWHERE: i64 = 77;
 
-/// What Plasma has back afterwards: each panel's screen, and the uses of its keys.
+/// What Plasma has back afterwards: each panel's screen, the uses of its keys, and where its
+/// notifications come up (what the person's settings said, and what Glassbar put there).
 #[derive(Debug, Default, PartialEq)]
 struct Taken {
     panels: Vec<(i64, i64)>,
     keys: Vec<usize>,
+    notices: Option<(Option<String>, String)>,
 }
 
 impl Taken {
     fn read(data: &Path) -> Option<Taken> {
         let v: Json = serde_json::from_str(&std::fs::read_to_string(data.join(FILE)).ok()?).ok()?;
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
-        Some(Taken { panels: list("panels").iter().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect(), keys: list("keys").iter().filter_map(|k| Some(k.as_u64()? as usize)).filter(|k| *k <= 9).collect() })
+        Some(Taken {
+            panels: list("panels").iter().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect(),
+            keys: list("keys").iter().filter_map(|k| Some(k.as_u64()? as usize)).filter(|k| *k <= 9).collect(),
+            notices: v["notices"][1].as_str().map(|ours| (v["notices"][0].as_str().map(str::to_owned), ours.to_owned())),
+        })
     }
 
     fn write(&self, data: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(data)?;
-        std::fs::write(data.join(FILE), json!({ "panels": self.panels, "keys": self.keys }).to_string())
+        std::fs::write(data.join(FILE), json!({ "panels": self.panels, "keys": self.keys, "notices": self.notices }).to_string())
     }
 }
 
-/// Hides Plasma's panel and takes its keys, keeping what was there in `plasma.json` first. (What
-/// is in that file already is from before Glassbar: it stays.)
+/// Hides Plasma's panel and takes its keys, keeping what was there in `plasma.json` first. (The
+/// panels and keys in that file already are from before Glassbar: they stay.)
 fn take(data: &Path) {
     let Ok(_busy) = BUSY.lock() else { return };
     if QUITTING.load(SeqCst) {
@@ -211,9 +223,17 @@ fn take(data: &Path) {
             taken.keys.push(*n);
         }
     }
+    let corner = corner(&list, &hide).filter(|_| desktop::kde_setting(NOTICES.0, NOTICES.1, NOTICES.2).is_none_or(|at| at == BY_THE_ICON));
+    if let Some(c) = corner {
+        taken.notices = Some((notices_at(), c.to_owned()));
+    }
     // Nothing changes that could not be undone.
     if let Err(e) = taken.write(data) {
         return crate::log(&format!("Plasma's panel stays: {e}"));
+    }
+    if let Some(c) = corner {
+        let r = show_notices_at(Some(c));
+        crate::log(&format!("notifications come up at {c}{}", r.err().map_or(String::new(), |e| format!(": {e}"))));
     }
     if !hide.is_empty() {
         let ids: Vec<i64> = hide.iter().map(|p| p.0).collect();
@@ -239,6 +259,54 @@ fn panels_to_hide(list: &str) -> Vec<(i64, i64)> {
     ours.filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect()
 }
 
+/// Where Plasma's notifications come up: the file, group and key of that setting.
+const NOTICES: (&str, &str, &str) = ("plasmanotifyrc", "[Notifications]", "PopupPosition");
+/// Its value as Plasma comes: beside their icon in the panel.
+const BY_THE_ICON: &str = "CloseToWidget";
+
+/// The corner notifications come up in when the panel with their icon is in sight, for the time
+/// it is not. None while such a panel stays (or there is none).
+fn corner(list: &str, hidden: &[(i64, i64)]) -> Option<&'static str> {
+    let all: Json = serde_json::from_str(list.trim()).ok()?;
+    let has_icon = |p: &&Json| p[3].as_array().is_some_and(|w| w.iter().any(|t| t.as_str().is_some_and(|t| t == "org.kde.plasma.systemtray" || t == "org.kde.plasma.notifications")));
+    let with_icon: Vec<&Json> = all.as_array()?.iter().filter(has_icon).collect();
+    if with_icon.iter().any(|p| !hidden.iter().any(|(id, _)| p[0] == *id)) {
+        return None;
+    }
+    Some(match with_icon.first()?[2].as_str()? {
+        "top" => "TopRight",
+        "left" => "BottomLeft",
+        _ => "BottomRight",
+    })
+}
+
+/// What the person's own settings say about it.
+fn notices_at() -> Option<String> {
+    let (file, group, key) = NOTICES;
+    desktop::ini_value(&std::fs::read_to_string(desktop::config_home().join(file)).ok()?, group, key)
+}
+
+/// Writes that setting (None takes it out) as KDE's own programs do, and tells Plasma of it.
+fn show_notices_at(place: Option<&str>) -> Result<(), String> {
+    let (name, group, key) = NOTICES;
+    let file = desktop::config_home().join(name);
+    // (The file may be a link into a folder of settings files.)
+    let file = file.canonicalize().unwrap_or(file);
+    let (old, there) = match std::fs::read_to_string(&file) {
+        Ok(t) => (t, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+        Err(e) => return Err(e.to_string()),
+    };
+    let new = file.with_extension("glassbar");
+    if there {
+        // With the rights it has.
+        std::fs::copy(&file, &new).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&new, desktop::with_ini_value(&old, group, key, place)).and_then(|_| std::fs::rename(&new, &file)).map_err(|e| e.to_string())?;
+    let changed = std::collections::HashMap::from([(group.trim_matches(['[', ']']), vec![key.as_bytes()])]);
+    bus::session().ok_or("no bus")?.emit_signal(None::<&str>, format!("/{name}"), "org.kde.kconfig.notify", "ConfigChanged", &(changed,)).map_err(|e| e.to_string())
+}
+
 /// Gives Plasma's panel and keys back. Does nothing when there is no `plasma.json` (they were
 /// given back already).
 pub fn restore(data: &Path) {
@@ -259,6 +327,13 @@ pub fn restore(data: &Path) {
             // Plasma's shell is not there: it brings its panel back itself when it starts.
             crate::log(&format!("panels: {e}"));
         }
+    }
+    // (Unless the person chose another place in the meantime.)
+    if let Some((was, ours)) = &taken.notices
+        && notices_at().as_ref() == Some(ours)
+        && let Err(e) = show_notices_at(was.as_deref())
+    {
+        crate::log(&format!("notifications: {e}"));
     }
     let _ = std::fs::remove_file(data.join(FILE));
     crate::log("Plasma's panel and keys given back");
@@ -302,11 +377,47 @@ fn keys_of(action: &[String; 4]) -> Vec<Keys> {
 
 // ---------- The guard ----------
 
-/// Glassbar could not go on (its own fault, or KWin ended): the guard starts it again.
+/// Glassbar could not go on (a fault of its own, or KWin ended): the guard starts it again.
 const CRASHED: &str = "crashed";
+/// The same, as the system wants a path.
+static MARK: OnceLock<CString> = OnceLock::new();
 
 pub fn mark_crashed() {
     let _ = std::fs::write(store::data_dir().join(CRASHED), "");
+}
+
+/// Should Glassbar stop at a fault of its own, the last thing it does is to leave that mark.
+/// (A panic of any thread ends here too: it aborts.)
+fn mark_faults() {
+    let Ok(path) = CString::new(store::data_dir().join(CRASHED).into_os_string().into_vec()) else { return };
+    let _ = MARK.set(path);
+    for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE, libc::SIGABRT] {
+        // SAFETY: a zeroed `sigaction` is an empty one, and `fault` is safe to run at any time.
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = fault as extern "C" fn(libc::c_int) as usize;
+            a.sa_flags = libc::SA_RESETHAND | libc::SA_NODEFER | libc::SA_ONSTACK;
+            libc::sigaction(signal, &a, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Runs in the middle of anything: only calls that are safe there. The signal's own action is
+/// back when this runs, so raising it again ends the process as it would have ended.
+extern "C" fn fault(signal: libc::c_int) {
+    if let Some(p) = MARK.get() {
+        // SAFETY: a path that stays, a descriptor used once.
+        unsafe {
+            let f = libc::open(p.as_ptr(), libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC, 0o600);
+            if f >= 0 {
+                libc::close(f);
+            }
+        }
+    }
+    // SAFETY: sends this thread the signal it is handling.
+    unsafe {
+        libc::raise(signal);
+    }
 }
 
 /// Starts the guard of this process and waits until it is on watch. It runs in a unit of its own
@@ -335,6 +446,7 @@ fn start_guard() -> bool {
 /// and keys back, unless a new Glassbar took over (an update, a restart).
 pub fn guard(pid: u32) {
     let (from, data) = (Instant::now(), store::data_dir());
+    let _ = std::fs::remove_file(data.join(CRASHED));
     let end = proc::end_of(pid);
     // Who started us waits for this (`start_guard`).
     let mut out = std::io::stdout();
@@ -421,12 +533,23 @@ mod tests {
     }
 
     #[test]
+    fn notifications_keep_their_corner() {
+        let one = |place: &str| format!(r#"[[2,0,"{place}",["org.kde.plasma.icontasks","org.kde.plasma.systemtray"]]]"#);
+        assert_eq!(["bottom", "top", "left", "right"].map(|p| corner(&one(p), &[(2, 0)])), [Some("BottomRight"), Some("TopRight"), Some("BottomLeft"), Some("BottomRight")]);
+        let bar = r#"[[2,0,"bottom",["org.kde.plasma.icontasks"]],[5,0,"top",["org.kde.plasma.systemtray"]]]"#;
+        assert_eq!(corner(bar, &[(2, 0)]), None, "their icon is on the bar that stays");
+        assert_eq!((corner("[]", &[]), corner("", &[])), (None, None));
+    }
+
+    #[test]
     fn what_was_taken_is_kept_in_a_file() {
         let dir = std::env::temp_dir().join(format!("glassbar-plasma-{}", std::process::id()));
         assert_eq!(Taken::read(&dir), None);
-        let t = Taken { panels: vec![(2, 0), (6, 1)], keys: vec![0, 1, 9] };
-        t.write(&dir).expect("written");
-        assert_eq!(Taken::read(&dir), Some(t));
+        for notices in [None, Some((None, "BottomRight".to_owned())), Some((Some("CloseToWidget".to_owned()), "TopRight".to_owned()))] {
+            let t = Taken { panels: vec![(2, 0), (6, 1)], keys: vec![0, 1, 9], notices };
+            t.write(&dir).expect("written");
+            assert_eq!(Taken::read(&dir), Some(t));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# What qa.sh and plasma.sh share: a session of its own to test in (a home folder, a D-Bus and a
+# What qa.sh and desktop.sh share: a session of its own to test in (a home folder, a D-Bus and a
 # KWin without a screen, so nothing of the real desktop is touched), the pointer and the keys in
-# it, pictures of it, and the list of checks. Sourced, not run.
+# it, pictures of it, what Glassbar says about itself, and the list of checks. Sourced, not run.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(dirname "$here")
@@ -31,10 +31,10 @@ start_kwin() { # width height [more of kwin_wayland's options]
   mkdir -p "$HOME/.local/share/applications"
   printf '[Desktop Entry]\nType=Application\nName=Glassbar QA\nExec=%s\nNoDisplay=true\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\nX-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\n' "$POKE" > "$HOME/.local/share/applications/glassbar-poke.desktop"
   kbuildsycoca6 > /dev/null 2>&1
-  kwin_wayland --virtual --width "$w" --height "$h" --socket glassbar-qa --no-lockscreen "$@" > "$OUT/kwin.log" 2>&1 &
+  kwin_wayland --virtual --width "$w" --height "$h" --socket kwin-qa --no-lockscreen "$@" > "$OUT/kwin.log" 2>&1 &
   KWIN=$!
-  export WAYLAND_DISPLAY=glassbar-qa QT_QPA_PLATFORM=wayland
-  until_true 15 '[ -S "$XDG_RUNTIME_DIR/glassbar-qa" ]' || { echo "KWin did not start:"; tail -20 "$OUT/kwin.log"; exit 1; }
+  export WAYLAND_DISPLAY=kwin-qa QT_QPA_PLATFORM=wayland
+  until_true 15 '[ -S "$XDG_RUNTIME_DIR/kwin-qa" ]' || { echo "KWin did not start:"; tail -20 "$OUT/kwin.log"; exit 1; }
   sleep 1
   dbus-update-activation-environment --all
   coproc HANDS { "$POKE" 2> "$OUT/poke.log"; }
@@ -53,6 +53,29 @@ shot() { # name [settle ms]
   pause "${2:-400}"
   p shot "$OUT/$1.png"
 }
+
+# ---------- Glassbar ----------
+
+# How Glassbar is now, as JSON in S (it writes it to its log: LOG). MODE is --qa in a QA run.
+S='{}'
+state() {
+  local n
+  n=$(grep -c ' state {' "$LOG")
+  # shellcheck disable=SC2086 # (nothing, or one word)
+  "$EXE" ${MODE:-} --tell state
+  until_true 3 '[ "$(grep -c " state {" "$LOG")" -gt '"$n"' ]'
+  S=$(grep ' state {' "$LOG" | tail -1 | sed 's/^ *[0-9]* state //')
+}
+j() { jq -r "$1" <<< "$S"; }
+jt() { jq -e "$1" <<< "$S" > /dev/null; }
+item() { jq -r --arg n "$1" "[.items[] | select(.name == \$n)][0] | $2" <<< "$S"; } # name field
+index() { jq -r --arg n "$1" '[.items[].name] | index($n) // -1' <<< "$S"; }
+place() { jq -r --arg k "$1" '.places[$k] | "\(.[0]) \(.[1])"' <<< "$S"; }
+
+# Log lines written since the last mark.
+mark() { MARK=$(wc -l < "$LOG"); }
+since() { tail -n +$((MARK + 1)) "$LOG"; }
+logged() { since | grep -Eq "$1"; }
 
 # ---------- Checks ----------
 

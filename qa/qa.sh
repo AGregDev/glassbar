@@ -19,6 +19,7 @@ OUT=$(realpath -m "${3:-$root/shots/linux}")
 nested "${BASH_SOURCE[0]}" "$EXE" "$POKE" "$OUT"
 
 QA="$TMPDIR/glassbar-qa"
+MODE=--qa
 LOG="$QA/qa.log"
 JSON="$QA/glassbar.json"
 mkdir -p "$OUT" "$QA"
@@ -39,26 +40,7 @@ tell() { "$EXE" --qa --tell "$*"; pause "${WAIT:-300}"; }
 click() { tell "click $1 ${2:-0}"; } # spot [0 left, 1 middle, 2 right, 3 shift, 5 ctrl+shift]
 popup() { tell "popup $1 $2"; }
 
-# How Glassbar is now, as JSON in S.
-S='{}'
-state() {
-  local n
-  n=$(grep -c ' state {' "$LOG")
-  "$EXE" --qa --tell state
-  until_true 3 '[ "$(grep -c " state {" "$LOG")" -gt '"$n"' ]'
-  S=$(grep ' state {' "$LOG" | tail -1 | sed 's/^ *[0-9]* state //')
-}
-j() { jq -r "$1" <<< "$S"; }
-jt() { jq -e "$1" <<< "$S" > /dev/null; }
 saved() { jq -r "$1" "$JSON" 2> /dev/null; }
-item() { jq -r --arg n "$1" "[.items[] | select(.name == \$n)][0] | $2" <<< "$S"; } # name field
-index() { jq -r --arg n "$1" '[.items[].name] | index($n) // -1' <<< "$S"; }
-place() { jq -r --arg k "$1" '.places[$k] | "\(.[0]) \(.[1])"' <<< "$S"; }
-
-# Log lines written since the last mark.
-mark() { MARK=$(wc -l < "$LOG"); }
-since() { tail -n +$((MARK + 1)) "$LOG"; }
-logged() { since | grep -Eq "$1"; }
 
 declare -A PID
 standin() { # name [arguments]
