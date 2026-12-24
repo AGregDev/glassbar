@@ -53,6 +53,12 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: arch, image: "archlinux:latest" }
+          - { name: ubuntu, image: "ubuntu:26.04" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -64,11 +70,11 @@ jobs:
           for m in udmabuf vgem uinput fuse; do sudo modprobe $m || echo "no $m"; done
           chmod +x dist/*
       - name: QA in Plasma
-        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" archlinux:latest bash /w/qa/arch.sh "qa.sh dist/glassbar dist/poke" "desktop.sh dist/Glassbar-Setup-*.AppImage dist/poke"
+        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" ${{ matrix.image }} bash /w/qa/container.sh "qa.sh dist/glassbar dist/poke" "desktop.sh dist/Glassbar-Setup-*.AppImage dist/poke"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: qa-linux
+          name: qa-${{ matrix.name }}
           path: shots/
 
   computer:

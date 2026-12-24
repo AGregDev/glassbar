@@ -90,7 +90,16 @@ check() { # name pass(1/0) [detail]
   echo "$line"
 }
 # c name 'condition' [detail]: the condition is evaluated as written (so && and || stay in it).
-c() { if eval "$2"; then check "$1" 1 "${3:-}"; else check "$1" 0 "${3:-}"; fi; }
+# A detail that begins with = is a command: what it prints once the condition was looked at.
+c() {
+  local pass=0 detail=${3:-}
+  if eval "$2"; then pass=1; fi
+  case $detail in =*) detail=$(eval "${detail#=}") ;; esac
+  check "$1" $pass "$detail"
+}
+
+# A check that this Plasma cannot have.
+skip() { RESULTS+=("SKIP  $1  ($2)"); echo "SKIP  $1  ($2)"; } # name why
 
 pause() { sleep "$(awk "BEGIN{print $1/1000}")"; }
 
@@ -107,7 +116,9 @@ rss_mb() { awk '/^Pss:/ {printf "%.1f", $2 / 1024}' "/proc/$1/smaps_rollup"; }
 cpu_ticks() { awk '{print $14 + $15}' "/proc/$1/stat"; }
 
 finish() { # what
-  local n=${#RESULTS[@]}
-  { echo "$1: $((n - FAILS)) of $n passed"; printf '%s\n' "${RESULTS[@]}"; } | tee "$OUT/results.txt"
+  local n skipped
+  skipped=$(printf '%s\n' "${RESULTS[@]}" | grep -c '^SKIP')
+  n=$((${#RESULTS[@]} - skipped))
+  { echo "$1: $((n - FAILS)) of $n passed, $skipped skipped"; printf '%s\n' "${RESULTS[@]}"; } | tee "$OUT/results.txt"
   exit $((FAILS > 0))
 }

@@ -400,7 +400,12 @@ fn event(app: &mut App, e: Event) {
             os::POPUP => app.hide_popup(),
             _ => set_timer(Timer::Screens, 100.0),
         },
-        Event::Screens => set_timer(Timer::Screens, 100.0),
+        Event::Screens => {
+            set_timer(Timer::Screens, 100.0);
+            if !app.qa {
+                plasma::screens_changed();
+            }
+        }
         Event::Windows => {
             set_timer(Timer::Refresh, 30.0);
             behind::stir();
@@ -720,8 +725,7 @@ pub fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if has("--restore") {
-        plasma::restore(&store::data_dir());
-        return ExitCode::SUCCESS;
+        return if plasma::restore(&store::data_dir()) { ExitCode::SUCCESS } else { ExitCode::FAILURE };
     }
     if has("--uninstall") {
         return uninstall(has("--quiet"));

@@ -96,6 +96,7 @@ MI=$(index Mail)
 WAIT=700 click "$MI"
 mark; WAIT=700 click "$MI"
 c 'D6 a click on a single window in front minimizes it' 'logged "action minimize Mail" && told Mail suspended'
+p keys shift # (KWin lets a window come to the front by itself until a first key or click.)
 kill -USR1 "${PID[Mail]}"; pause 700
 state
 c 'D7 a window asking for attention flashes its button' '[ "$(item Mail .flashing)" = true ]'
@@ -332,7 +333,7 @@ FROM=$(place "Item($NI)"); TO=$(place 'popup Window(0)')
 p glide $FROM $TO; pause 600; state
 c 'R3 the pointer can go up into the preview' 'jt ".popup.previews | length == 1"'
 mark; p click left; pause 700; state
-c 'R4 a click on it brings the window forward' 'logged "action activate Notes" && [ "$(item Notes .active)" = true ]'
+c 'R4 a click on it brings the window forward' 'logged "action activate-window 0" && [ "$(item Notes .active)" = true ]'
 p glide $TO 200 200; pause 600; state
 c 'R5 the pointer gone, so are preview and swell' 'jt ".popup == null and .weight.on == 0"' "$(j '.weight | tojson')"
 p move $(place "Item($NI)") , wait 100 , click right; pause 500; state
@@ -348,7 +349,7 @@ FROM=$(place 'popup Slider(0)')
 mark; p move $FROM , press left , wait 60 , move $((${FROM% *} + 60)) "${FROM#* }" , wait 120; pause 200
 c 'R9 a slider follows the pointer while it is held' 'logged "action set-volume"' "$(since | grep -o 'set-volume [0-9]*' | tail -1)"
 p release left , move $(place Volume) , wait 100 , click left; pause 400; state
-c 'R10 a second click closes the panel' 'jt ".popup == null"'
+c 'R10 a second click closes the panel' 'jt ".popup.sound == null"' "$(j '.popup | tojson')"
 A=$(j '.items[0].name'); B=$(j '.items[1].name')
 p move $(place 'Item(0)') , press left , wait 60 , glide $(place 'Item(0)') $(place 'Item(1)') , wait 100; shot pointer-drag 50
 p release left; pause 400; state

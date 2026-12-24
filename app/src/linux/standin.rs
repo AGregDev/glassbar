@@ -96,8 +96,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let part = |shift: u32| 0x38 + ((n >> shift) & 0x3f) as u8;
     let mut w = Window { shm, surface, color: [part(0) + 0x18, part(6), part(12), 0xff], size: (420, 260), drawn: (0, 0), active: false, hidden: false, token: None, closed: false };
     let _tray = if has("--tray") || has("--listed") { tray(&name, has("--listed")) } else { None };
-    while !w.closed {
+    loop {
         queue.dispatch_pending(&mut w).map_err(|e| e.to_string())?;
+        if w.closed {
+            return Ok(());
+        }
         if let Some(t) = w.token.take()
             && let Some(a) = &activation
         {
@@ -124,7 +127,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    Ok(())
 }
 
 /// SIGUSR1 as a descriptor to wait for.

@@ -48,10 +48,13 @@ open_window() { windows; kt ".[] | select(.app == \"$1\")"; }          # app
 notice() { windows; kt '.[] | select(.notice)'; }
 
 plasma_script() { timeout 8 qdbus6 org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "$1" 2> /dev/null; }
-# The screens Plasma's panels are on.
+# The screens Plasma's panels are on. (Out of sight: a screen there is not. Up to Plasma 6.6 that is -1.)
 panels() { plasma_script 'print(panels().map(p => p.screen).join(" "))'; }
-panel_away() { [ "$(panels)" = 77 ]; }
+panel_away() { case "$(panels)" in 77 | -1) ;; *) return 1 ;; esac; }
 panel_back() { [ "$(panels)" = 0 ]; }
+# The screens it has saved for them.
+saved_panels() { awk '/^\[/ {panel = $0 ~ /^\[Containments\]\[[0-9]+\]$/; text = ""; found = 0} panel && /^lastScreen=/ {text = substr($0, 12)} panel && /^plugin=org.kde.panel$/ {found = 1} panel && text != "" && found {print text; found = 0; text = ""}' "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"; }
+notifies() { dbus-send --session --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.Notifications 2> /dev/null | grep -q 'boolean true'; }
 # Where the settings say Plasma's notifications come up (nothing: as Plasma comes).
 notice_place() { sed -n 's/^PopupPosition=//p' "$HOME/.config/plasmanotifyrc" 2> /dev/null; }
 
@@ -89,6 +92,7 @@ colour() { ffmpeg -v error -i "$OUT/$1.png" -vf "crop=$4:$5:$2:$3,scale=1:1:flag
 # ---------------------------------------------------------------- a Plasma as it comes
 W=1920 H=1080
 start_kwin $W $H
+mkdir -m 700 "$XDG_RUNTIME_DIR/pulse" # (pipewire-pulse gives up when a client makes it first.)
 { pipewire & sleep 0.5; wireplumber & pipewire-pulse & } > "$OUT/pipewire.log" 2>&1
 until_true 10 'pactl info > /dev/null 2>&1'
 for s in Speakers Headphones; do pactl load-module module-null-sink "sink_name=$s" "sink_properties=device.description=$s"; done > /dev/null 2>&1
@@ -101,7 +105,7 @@ shot plasma
 ROOM=$(room)
 c 'A1 Plasma stands, with its own panel' 'panel_back' "panels on screens $(panels), room for windows $ROOM"
 notify-send 'Before' 'With the panel of Plasma' 2>> "$OUT/stderr.txt"
-c 'A2 and shows notifications' 'until_true 5 notice' "$(k 'map(select(.notice)) | tojson')"
+c 'A2 and shows notifications' 'until_true 5 notice' '=k "map(select(.notice)) | tojson"'
 shot plasma-notification 500
 
 # ---------------------------------------------------------------- installing
@@ -124,8 +128,8 @@ setsid "$SETUP" < /dev/null > "$OUT/setup.txt" 2>&1
 CODE=$?
 c 'I1 run once, without arguments or a terminal, the setup installs Glassbar and ends' '[ $CODE = 0 ]' "$((($(date +%s%N) - T0) / 1000000)) ms; $(head -c 200 "$OUT/setup.txt" | tr '\n' ' ')"
 c 'I2 its program, menu entry, icon and start at sign-in are there' '[ -x "$EXE" ] && grep -q "^Exec=$EXE$" "$ENTRY" && [ -s "$ICON" ] && grep -q "^Exec=$EXE --signin$" "$AUTOSTART"'
-c 'I3 it runs: the installed copy, with its guard' 'until_true 10 runs && until_true 5 guarded' "$(readlink "/proc/$(app_pid)/exe")"
-c "I4 Plasma's panel goes out of sight" 'until_true 15 panel_away' "$(panels)"
+c 'I3 it runs: the installed copy, with its guard' 'until_true 10 runs && until_true 5 guarded' '=readlink "/proc/$(app_pid)/exe"'
+c "I4 Plasma's panel goes out of sight" 'until_true 15 panel_away' '=panels'
 until_true 25 '[ "$(saved ".pins | length")" = 2 ]'
 c 'I5 the settings from Windows are kept; its pins are here for the apps that are, the others wait' '[ "$(saved .settings.webSearch)" = "https://duckduckgo.com/?q=%s" ] && [ "$(saved .settings.allDisplays)" = false ] && [ "$(saved "[.pins[].appId] | sort | join(\" \")")" = "org.kde.dolphin org.kde.kate" ] && [ "$(saved "[.windowsPins[].name] | join(\" \")")" = "Some Game" ]' "$(saved '{pins: [.pins[].appId], waiting: [.windowsPins[]?.name]} | tojson')"
 OLD=$(app_pid)
@@ -135,10 +139,10 @@ c 'I6 run again (an update, here without FUSE), it takes the place of the one th
 
 # ---------------------------------------------------------------- giving back, taking again
 quit
-c "R1 quitting gives Plasma's panel back, and its notifications their place" 'until_true 5 panel_back && [ ! -e "$HOME/.config/glassbar/plasma.json" ] && [ -z "$(notice_place)" ]' "$(panels) $(notice_place)"
+c "R1 quitting gives Plasma's panel back, and its notifications their place" 'until_true 5 panel_back && [ ! -e "$HOME/.config/glassbar/plasma.json" ] && [ -z "$(notice_place)" ]' '=echo "$(panels) $(notice_place)"'
 pause 1000
 p keys meta
-c "R2 and Plasma's launcher its key" 'until_true 5 "windows; kt \".[] | select(.popup)\""' "$(k 'map(select(.popup)) | tojson')"
+c "R2 and Plasma's launcher its key" 'until_true 5 "windows; kt \".[] | select(.popup)\""' '=k "map(select(.popup)) | tojson"'
 shot plasma-launcher 600
 p keys esc
 pause 600
@@ -155,10 +159,10 @@ p keys meta
 c 'K1 the Meta key opens the launcher' 'until_true 3 launcher_open'
 shot launcher 700
 p type kcalc
-c 'K2 ready to type' 'until_true 3 "state; [ \"\$(j .launcher.query)\" = kcalc ]"' "$(j '.launcher.rows[0] | tojson')"
+c 'K2 ready to type' 'until_true 3 "state; [ \"\$(j .launcher.query)\" = kcalc ]"' '=j ".launcher.rows[0] | tojson"'
 shot launcher-typed 300
 p keys enter
-c 'K3 Enter starts the app: its window comes to the front' 'until_true 15 "in_front org.kde.kcalc"' "$(k 'map(select(.active)) | tojson')"
+c 'K3 Enter starts the app: its window comes to the front' 'until_true 15 "in_front org.kde.kcalc"' '=k "map(select(.active)) | tojson"'
 state
 c 'K4 and has its button on the dock' '[ "$(item KCalc .windows)" = 1 ]' "$(j '[.items[] | "\(.name) \(.windows)"] | join(", ")')"
 p keys meta; until_true 3 launcher_open; pause 300
@@ -177,7 +181,7 @@ c 'K8 Meta and a number goes to that app' '[ $N -gt 0 ] && ! in_front org.kde.kc
 # ---------------------------------------------------------------- notifications without the panel
 sleep 6 # (the first one is gone by now)
 notify-send 'Glassbar test' 'A notification while the panel of Plasma is out of sight' 2>> "$OUT/stderr.txt"
-c "N1 notifications show while Plasma's panel is out of sight" 'until_true 5 notice' "$(k 'map(select(.notice)) | tojson')"
+c "N1 notifications show while Plasma's panel is out of sight" 'until_true 5 notice' '=k "map(select(.notice)) | tojson"'
 c 'N2 in the corner of the screen, whole' "kt '.[] | select(.notice and .x > $W / 2 and .x + .w <= $W and .y > $H / 2 and .y + .h <= $H)'"
 shot notification 500
 p glide $((W / 2)) 700 $((W / 2)) $((H - 1))
@@ -185,9 +189,11 @@ shot notification-dock 900
 p move 300 300
 
 # ---------------------------------------------------------------- Plasma's shell restarted
+c 'R13 what Plasma saves is where its panel belongs: started without Glassbar, it is there' 'until_true 12 "[ \"\$(saved_panels)\" = 0 ]"' '=saved_panels'
+cp "$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc" "$OUT/plasma-settings.txt"
 kill $SHELL_PID; gone $SHELL_PID 10
 start_plasma
-c "R4 Plasma's shell started again: its panel goes out of sight again" 'until_true 20 panel_away' "$(panels)"
+c "R4 Plasma's shell started again: its panel goes out of sight again" 'until_true 20 "notifies && panel_away"' '=panels'
 pause 1500
 p keys meta
 c 'R5 and the Meta key still opens the launcher' 'until_true 4 launcher_open'
@@ -195,7 +201,7 @@ windows
 c "R6 not Plasma's own" "! kt '.[] | select(.popup)'"
 p keys esc
 notify-send 'Glassbar test' 'After a new start of the shell' 2>> "$OUT/stderr.txt"
-c 'N3 notifications show after that too' 'until_true 5 notice' "$(k 'map(select(.notice)) | tojson')"
+c 'N3 notifications show after that too' 'until_true 5 notice' '=k "map(select(.notice)) | tojson"'
 shot notification-again 500
 
 # ---------------------------------------------------------------- the edge of the screen
@@ -247,7 +253,11 @@ COLOUR=$!
 until_true 5 'windows; kt ".[] | select(.title == \"Colour\" and .active)"'
 glass glass-colour
 G1=$(colour glass-before $((VX - 24)) $((VY + 20)) 48 4); G2=$(colour glass-colour $((VX - 24)) $((VY + 20)) 48 4); BACK=$(colour glass-colour 200 400 48 48)
-c 'L1 the glass takes on the colour of what is behind it' '[ -n "$G1" ] && [ "$G1" != "$G2" ]' "before $G1, over the window $G2, the window $BACK"
+if grep -q 'live glass needs' "$LOG"; then
+  skip 'L1 the glass takes on the colour of what is behind it' 'KWin leaves no window out of its pictures before Plasma 6.7'
+else
+  c 'L1 the glass takes on the colour of what is behind it' '[ -n "$G1" ] && [ "$G1" != "$G2" ]' "before $G1, over the window $G2, the window $BACK"
+fi
 kill $COLOUR
 pause 500
 
@@ -260,7 +270,7 @@ p move 300 300 , wait 100 , click left
 c 'W2 a click elsewhere closes it' 'until_true 3 "! launcher_open"'
 p move 960 $((H - 1)); until_true 3 dock_shown; pause 400; state
 p move $(place 'Control') , wait 150 , click left
-c 'W3 the control center opens' 'until_true 3 "state; jt \".popup.control != null\""' "$(j '.popup | tojson')"
+c 'W3 the control center opens' 'until_true 3 "state; jt \".popup.control != null\""' '=j ".popup | tojson"'
 shot control 900
 p move 300 300 , wait 100 , click left
 c 'W4 a click elsewhere closes it' 'until_true 3 "state; jt \".popup == null\""'
@@ -292,19 +302,19 @@ shot always 500
 "$EXE" --standin Big --maximized > /dev/null 2>&1 &
 BIG=$!
 until_true 5 'windows; kt ".[] | select(.title == \"Big\" and .active)"'
-c 'S2 a maximized window in front gets the whole screen: the dock steps aside' 'until_true 4 "! dock_shown" && until_true 4 "windows; kt \".[] | select(.title == \\\"Big\\\" and .h == $H)\""' "$(k 'map(select(.title == "Big")) | tojson')"
+c 'S2 a maximized window in front gets the whole screen: the dock steps aside' 'until_true 4 "! dock_shown" && until_true 4 "windows; kt \".[] | select(.title == \\\"Big\\\" and .h == $H)\""' '=k "map(select(.title == \"Big\")) | tojson"'
 kill $BIG
 c 'S3 without it the dock is back' 'until_true 4 dock_shown'
 state
 p move $(place 'Clock') , wait 100 , click right; pause 600; state
 ROW=$(j '.popup.menu | index("Always show the dock") // -1')
 p move $(place "popup Menu($ROW)") , wait 150 , click left , wait 400 , move 960 500
-c 'S4 auto-hide again: the space is given back' 'until_true 5 "! dock_shown" && [ "$(room)" = "0 0 $W $H" ]' "$(room)"
+c 'S4 auto-hide again: the space is given back' 'until_true 5 "! dock_shown" && [ "$(room)" = "0 0 $W $H" ]' '=room'
 
 # ---------------------------------------------------------------- tray, sound, music
 "$EXE" --standin Radio --listed > /dev/null 2>&1 &
 RADIO=$!
-c "T1 a program's icon in Plasma's tray is on the dock too" 'until_true 8 "state; jt \"[.tray[].tip] | index(\\\"Radio tray\\\") != null\""' "$(j '.tray | tojson')"
+c "T1 a program's icon in Plasma's tray is on the dock too" 'until_true 8 "state; jt \"[.tray[].tip] | index(\\\"Radio tray\\\") != null\""' '=j ".tray | tojson"'
 p move 960 $((H - 1)); until_true 3 dock_shown; pause 400; state
 TI=$(j '[.tray[] | select(.shown)] | map(.tip) | index("Radio tray") // -1')
 p move $(place "Tray($TI)") , wait 100 , click left; pause 600
@@ -313,16 +323,19 @@ kill $RADIO
 ffmpeg -v error -f lavfi -i 'sine=frequency=220:duration=120' -metadata title='Night Drive' -metadata artist='Glass Ensemble' "$TMPDIR/night-drive.flac" < /dev/null
 mpv --no-video --no-terminal --loop --volume=60 "$TMPDIR/night-drive.flac" > "$OUT/mpv.log" 2>&1 &
 MPV=$!
-c 'M1 what plays shows on the dock' 'until_true 8 "state; jt \".playing.title == \\\"Night Drive\\\" and .playing.playing\""' "$(j '.playing | tojson')"
+c 'M1 what plays shows on the dock' 'until_true 8 "state; jt \".playing.title == \\\"Night Drive\\\" and .playing.playing\""' '=j ".playing | tojson"'
 state
+volume() { pactl get-sink-volume Speakers | grep -o '[0-9]*%' | head -1; }
+BEFORE=$(volume)
 p move $(place 'Volume') , wait 200 , wheel -1; pause 700
-c "M2 the wheel over the speaker changes the system's volume" '[ "$(pactl get-sink-volume Speakers | grep -o "[0-9]*%" | head -1)" != 50% ]' "$(pactl get-sink-volume Speakers | grep -o '[0-9]*%' | head -1)"
+AFTER=$(volume)
+c "M2 the wheel over the speaker changes the system's volume" '[ "$BEFORE" = 50% ] && [ -n "$AFTER" ] && [ "$AFTER" != 50% ]' "$BEFORE, then $AFTER"
 p click left; pause 900; state
-c 'M3 the sound page lists the outputs and what plays' 'jt "(.popup.sound.outputs | length) == 2 and .popup.sound.default == \"Speakers\" and ([.popup.sound.apps[].name] | index(\"mpv\") != null)"' "$(j '.popup.sound | tojson')"
+c 'M3 the sound page lists the outputs and what plays' 'jt "(.popup.sound.outputs | length) == 2 and .popup.sound.default == \"Speakers\" and any(.popup.sound.apps[].name; test(\"mpv\"))"' "$(j '.popup.sound | tojson')"
 shot sound 400
 I=$(j '.popup.sound.outputs | index("Headphones") // 0')
 p move $(place "popup Output($I)") , wait 100 , click left
-c 'M4 a click on an output makes it the default' 'until_true 4 "[ \"\$(pactl get-default-sink)\" = Headphones ]"' "$(pactl get-default-sink)"
+c 'M4 a click on an output makes it the default' 'until_true 4 "[ \"\$(pactl get-default-sink)\" = Headphones ]"' '=pactl get-default-sink'
 p move $(place 'MediaPlay') , wait 100 , click left; pause 800; state
 c "M5 the dock's pause button pauses it" 'jt ".playing.playing == false"' "$(j '.playing | tojson')"
 kill $MPV
@@ -345,23 +358,30 @@ c 'R8 a second start opens the launcher' 'launcher_open'
 p keys esc
 cp "$LOG" "$OUT/glassbar.log"
 kill -9 $APP
-c "R9 killed, the guard gives Plasma's panel back" 'until_true 6 panel_back && [ ! -e "$HOME/.config/glassbar/plasma.json" ]' "$(panels)"
+c "R9 killed, the guard gives Plasma's panel back" 'until_true 6 panel_back && [ ! -e "$HOME/.config/glassbar/plasma.json" ]' '=panels'
 shot killed 1500
 start_glassbar
 APP=$(app_pid)
 c 'R10 started again, the panel is out of sight again' panel_away
 sleep 61
 kill -ABRT $APP
-c 'R11 crashed after a minute, Glassbar comes back by itself, the panel still out of sight' 'gone $APP 5; until_true 10 "runs && [ \"\$(app_pid)\" != $APP ]" && sleep 6 && panel_away' "$(app_pid), was $APP"
+c 'R11 crashed after a minute, Glassbar comes back by itself, the panel still out of sight' 'gone $APP 5; until_true 10 "runs && [ \"\$(app_pid)\" != $APP ]" && sleep 6 && panel_away' '=echo "$(app_pid), was $APP"'
 APP=$(app_pid)
 kill -SEGV $APP
-c "R12 crashed again at once, it stays away and Plasma's panel comes back" 'gone $APP 5; until_true 8 panel_back && ! runs' "$(panels)"
+c "R12 crashed again at once, it stays away and Plasma's panel comes back" 'gone $APP 5; until_true 8 panel_back && ! runs' '=panels'
+start_glassbar
+# The end of a session, with the shell first: it saves its panel out of sight.
+kill $SHELL_PID; gone $SHELL_PID 10
+quit
+c "R14 Plasma's shell ended before Glassbar: its panel is there at the next start" '[ "$(saved_panels)" = 0 ] && [ ! -e "$HOME/.config/glassbar/plasma.json" ]' '=saved_panels'
+start_plasma
+c 'R15 and in sight' 'until_true 10 panel_back' '=panels'
 start_glassbar
 "$EXE" --uninstall --quiet
 c 'U1 uninstalling takes its program, entries, icon and cache away' '[ ! -e "$EXE" ] && [ ! -e "$ENTRY" ] && [ ! -e "$ICON" ] && [ ! -e "$AUTOSTART" ] && [ ! -e "$HOME/.cache/glassbar" ]'
-c 'U2 ends it, and Plasma has its panel back, notifications beside it' '! runs && until_true 5 panel_back && [ -z "$(notice_place)" ]' "$(panels) $(notice_place)"
+c 'U2 ends it, and Plasma has its panel back, notifications beside it' '! runs && until_true 5 panel_back && [ -z "$(notice_place)" ]' '=echo "$(panels) $(notice_place)"'
 notify-send 'Glassbar test' 'With the panel of Plasma again'
-c 'N4 as before' "until_true 5 notice && kt '.[] | select(.notice and .x > $W / 2 and .x + .w <= $W and .y > $H / 2)'" "$(k 'map(select(.notice)) | tojson')"
+c 'N4 as before' "until_true 5 notice && kt '.[] | select(.notice and .x > $W / 2 and .x + .w <= $W and .y > $H / 2)'" '=k "map(select(.notice)) | tojson"'
 shot notification-after 500
 c 'U3 the settings stay, for another time' '[ "$(saved .settings.webSearch)" = "https://duckduckgo.com/?q=%s" ]'
 pause 800

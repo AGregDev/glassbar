@@ -385,6 +385,29 @@ pub fn with_ini_value(text: &str, group: &str, key: &str, value: Option<&str>) -
     out.iter().map(|l| format!("{l}\n")).collect()
 }
 
+/// Changes one of the person's KDE settings files as KDE's own programs do: the new one takes
+/// the old one's place, with the rights that had.
+pub fn change_settings(name: &str, change: impl FnOnce(&str) -> String) -> std::io::Result<()> {
+    let file = config_home().join(name);
+    // (The file may be a link into a folder of settings files.)
+    let file = file.canonicalize().unwrap_or(file);
+    let old = match std::fs::read_to_string(&file) {
+        Ok(t) => Some(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let text = change(old.as_deref().unwrap_or_default());
+    if Some(&text) == old.as_ref() {
+        return Ok(());
+    }
+    let new = file.with_extension("glassbar");
+    if old.is_some() {
+        std::fs::copy(&file, &new)?;
+    }
+    std::fs::write(&new, text)?;
+    std::fs::rename(&new, &file)
+}
+
 /// A theme's folders, the largest icons first: each with their size, and whether they are
 /// "symbolic" (drawings in one colour).
 struct ThemeDirs {

@@ -3,8 +3,10 @@
 //! person set others) are answered here. And always given back.
 //!
 //! The panel: Plasma's scripting interface moves it to a screen that does not exist. It keeps
-//! its widgets and settings, and comes back the same way (or by itself when Plasma starts again).
-//! Only a panel along the bottom or one that lists windows goes: a bar along the top stays.
+//! its widgets and settings, and comes back the same way. Only a panel along the bottom or one
+//! that lists windows goes: a bar along the top stays. Plasma makes a panel's widgets when the
+//! panel first comes in sight, and some are needed without it (the tray has the notifications
+//! and the clipboard in it): so it goes only when they are there.
 //!
 //! Its notifications: as they come, they show beside their icon in that panel, and without it
 //! in the wrong corner. So Plasma is told the corner by name meanwhile, unless the person chose one.
@@ -53,6 +55,8 @@ pub const RULES: [&str; 3] = [
 enum Job {
     /// Plasma's shell came up.
     Shell,
+    /// A screen came or went: Plasma may have a panel there.
+    Screens,
     Wallpaper,
     /// Glassbar is quitting: the thread ends.
     Quit,
@@ -79,6 +83,11 @@ pub fn stop() {
     QUITTING.store(true, SeqCst);
     tell(Job::Quit);
     restore(&store::data_dir());
+}
+
+/// A screen came or went.
+pub fn screens_changed() {
+    tell(Job::Screens);
 }
 
 fn tell(j: Job) {
@@ -118,7 +127,11 @@ fn work(rx: &Receiver<Job>) {
     while let Ok(job) = rx.recv() {
         match job {
             Job::Quit => return,
-            Job::Shell => {
+            Job::Shell | Job::Screens => {
+                if matches!(job, Job::Screens) {
+                    // (Plasma's own turn to see it first.)
+                    std::thread::sleep(Duration::from_secs(1));
+                }
                 if !shell_is_up() {
                     continue;
                 }
@@ -199,6 +212,62 @@ impl Taken {
     }
 }
 
+/// One of Plasma's panels.
+#[derive(Debug, PartialEq)]
+struct Panel {
+    id: i64,
+    /// The screen it belongs on.
+    home: i64,
+    /// "bottom", "top", "left" or "right".
+    edge: String,
+    widgets: Vec<String>,
+}
+
+/// The script that lists them, with the number of screens. (A panel that is not in sight says it
+/// is on screen -1, up to Plasma 6.6: then what it saved tells where it belongs.)
+const LIST: &str = "print(JSON.stringify([screenCount, panels().map(p => [p.id, p.screen, p.location, p.widgets().map(w => w.type), Number(p.readConfig('lastScreen', -1))])]))";
+
+/// What that script printed. A panel whose screen is not connected is left out: Plasma keeps it
+/// until the screen is back (`screens_changed`).
+fn panels(list: &str) -> Vec<Panel> {
+    let v: Json = serde_json::from_str(list.trim()).unwrap_or_default();
+    let real = |n: &Json| n.as_i64().filter(|n| (0..NOWHERE).contains(n));
+    let one = |p: &Json| {
+        let home = real(&p[1]).or(real(&p[4])).unwrap_or(0);
+        let widgets = p[3].as_array().into_iter().flatten().filter_map(|w| w.as_str().map(str::to_owned)).collect();
+        Some(Panel { id: p[0].as_i64()?, home, edge: p[2].as_str()?.to_owned(), widgets }).filter(|p| p.home < v[0].as_i64().unwrap_or(0))
+    };
+    v[1].as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+impl Panel {
+    fn has(&self, widget: &str) -> bool {
+        self.widgets.iter().any(|w| w == widget)
+    }
+
+    /// Glassbar takes the place of the panels along the bottom, and of any that lists windows.
+    fn is_replaced(&self) -> bool {
+        self.edge == "bottom" || self.has("org.kde.plasma.icontasks") || self.has("org.kde.plasma.taskmanager")
+    }
+
+    /// Plasma's notifications come from here.
+    fn notifies(&self) -> bool {
+        self.has(TRAY) || self.has("org.kde.plasma.notifications")
+    }
+}
+const TRAY: &str = "org.kde.plasma.systemtray";
+
+/// The script that puts panels out of sight. Plasma saves the screen they belong on all the
+/// same, so should it start without Glassbar they are there.
+fn away(panels: &[(i64, i64)]) -> String {
+    format!("const home = {}; panels().forEach(p => {{ const h = home.find(h => h[0] == p.id); if (h) {{ p.screen = {NOWHERE}; p.writeConfig('lastScreen', h[1]) }} }})", json!(panels))
+}
+
+/// The script that brings them back. (To the first screen, when theirs went in the meantime.)
+fn back(panels: &[(i64, i64)]) -> String {
+    format!("const home = {}; panels().forEach(p => {{ const h = home.find(h => h[0] == p.id); if (h && (p.screen == {NOWHERE} || p.screen < 0)) p.screen = h[1] < screenCount ? h[1] : 0 }})", json!(panels))
+}
+
 /// Hides Plasma's panel and takes its keys, keeping what was there in `plasma.json` first. (The
 /// panels and keys in that file already are from before Glassbar: they stay.)
 fn take(data: &Path) {
@@ -207,14 +276,14 @@ fn take(data: &Path) {
         return;
     }
     let mut taken = Taken::read(data).unwrap_or_default();
-    let list = script("print(JSON.stringify(panels().map(p => [p.id, p.screen, p.location, p.widgets().map(w => w.type)])))").unwrap_or_else(|e| {
+    let all = script(LIST).map(|l| panels(&l)).unwrap_or_else(|e| {
         crate::log(&format!("panels: {e}"));
-        String::new()
+        Vec::new()
     });
-    let hide = panels_to_hide(&list);
-    for (id, screen) in &hide {
-        if !taken.panels.iter().any(|(i, _)| i == id) {
-            taken.panels.push((*id, if *screen == NOWHERE { 0 } else { *screen }));
+    let replaced: Vec<&Panel> = all.iter().filter(|p| p.is_replaced()).collect();
+    for p in &replaced {
+        if !taken.panels.iter().any(|(id, _)| *id == p.id) {
+            taken.panels.push((p.id, p.home));
         }
     }
     let keys: Vec<(usize, Vec<Keys>)> = (0..=9).map(|n| (n, keys_of(&plasmas(n)))).filter(|(_, k)| !k.is_empty()).collect();
@@ -223,7 +292,7 @@ fn take(data: &Path) {
             taken.keys.push(*n);
         }
     }
-    let corner = corner(&list, &hide).filter(|_| desktop::kde_setting(NOTICES.0, NOTICES.1, NOTICES.2).is_none_or(|at| at == BY_THE_ICON));
+    let corner = corner(&all).filter(|_| desktop::kde_setting(NOTICES.0, NOTICES.1, NOTICES.2).is_none_or(|at| at == BY_THE_ICON));
     if let Some(c) = corner {
         taken.notices = Some((notices_at(), c.to_owned()));
     }
@@ -235,11 +304,6 @@ fn take(data: &Path) {
         let r = show_notices_at(Some(c));
         crate::log(&format!("notifications come up at {c}{}", r.err().map_or(String::new(), |e| format!(": {e}"))));
     }
-    if !hide.is_empty() {
-        let ids: Vec<i64> = hide.iter().map(|p| p.0).collect();
-        let r = script(&format!("panels().forEach(p => {{ if ({}.includes(p.id)) p.screen = {NOWHERE} }})", json!(ids)));
-        crate::log(&format!("Plasma's panel hidden ({}){}", ids.len(), r.err().map_or(String::new(), |e| format!(": {e}"))));
-    }
     for (n, k) in &keys {
         let (theirs, mine) = (plasmas(*n), ours(*n));
         let r = accel("setInactive", &(&theirs[..],)).and_then(|_| accel("doRegister", &(&mine[..],))).and_then(|_| accel("setShortcutKeys", &(&mine[..], k, PRESENT | AS_GIVEN)));
@@ -248,15 +312,55 @@ fn take(data: &Path) {
         }
     }
     crate::log(&format!("{} of Plasma's shortcuts are ours", keys.len()));
+    if replaced.is_empty() {
+        return;
+    }
+    let homes: Vec<(i64, i64)> = taken.panels.iter().filter(|(id, _)| replaced.iter().any(|p| p.id == *id)).copied().collect();
+    let tray = replaced.iter().any(|p| p.has(TRAY));
+    if replaced.iter().any(|p| p.notifies()) && !widgets_are_made(tray) {
+        // A Plasma that ended while its panel was away starts with it away: it comes first.
+        if let Err(e) = script(&back(&homes)) {
+            crate::log(&format!("panels: {e}"));
+        }
+        wait_for_widgets(tray);
+    }
+    if QUITTING.load(SeqCst) {
+        return;
+    }
+    let r = script(&away(&homes));
+    crate::log(&format!("Plasma's panel hidden ({}){}", homes.len(), r.err().map_or(String::new(), |e| format!(": {e}"))));
 }
 
-/// The panels Glassbar takes the place of, as (number, screen): those along the bottom, and any
-/// that lists windows.
-fn panels_to_hide(list: &str) -> Vec<(i64, i64)> {
-    let all: Json = serde_json::from_str(list.trim()).unwrap_or_default();
-    let tasks = |p: &Json| p[3].as_array().is_some_and(|w| w.iter().any(|t| t.as_str().is_some_and(|t| t == "org.kde.plasma.icontasks" || t == "org.kde.plasma.taskmanager")));
-    let ours = all.as_array().into_iter().flatten().filter(|p| p[2] == "bottom" || tasks(p));
-    ours.filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect()
+const NOTIFICATIONS: &str = "org.freedesktop.Notifications";
+
+/// Plasma's shell has made the widgets that are needed without the panel: its tray, by the name
+/// that one takes on the bus, and the notifications.
+fn widgets_are_made(tray: bool) -> bool {
+    (!tray || tray_is_made()) && bus::has(NOTIFICATIONS)
+}
+
+fn tray_is_made() -> bool {
+    let shell = bus::call(bus::session(), "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", &(SHELL,));
+    let pid: Option<u32> = shell.ok().and_then(|m| m.body().deserialize().ok());
+    pid.is_some_and(|pid| bus::has(&format!("org.kde.StatusNotifierHost-{pid}")))
+}
+
+/// Waits for that. (Not long once the tray is there: the person may have no notifications in it.)
+fn wait_for_widgets(tray: bool) {
+    let from = Instant::now();
+    let mut tray_at = None;
+    while !QUITTING.load(SeqCst) && from.elapsed() < Duration::from_secs(12) && tray_at.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(3)) {
+        if widgets_are_made(tray) {
+            // The rest of the tray's icons come right after.
+            std::thread::sleep(Duration::from_millis(600));
+            break;
+        }
+        if tray_at.is_none() && tray_is_made() {
+            tray_at = Some(Instant::now());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    crate::log(&format!("Plasma's tray came after {} ms", from.elapsed().as_millis()));
 }
 
 /// Where Plasma's notifications come up: the file, group and key of that setting.
@@ -266,14 +370,12 @@ const BY_THE_ICON: &str = "CloseToWidget";
 
 /// The corner notifications come up in when the panel with their icon is in sight, for the time
 /// it is not. None while such a panel stays (or there is none).
-fn corner(list: &str, hidden: &[(i64, i64)]) -> Option<&'static str> {
-    let all: Json = serde_json::from_str(list.trim()).ok()?;
-    let has_icon = |p: &&Json| p[3].as_array().is_some_and(|w| w.iter().any(|t| t.as_str().is_some_and(|t| t == "org.kde.plasma.systemtray" || t == "org.kde.plasma.notifications")));
-    let with_icon: Vec<&Json> = all.as_array()?.iter().filter(has_icon).collect();
-    if with_icon.iter().any(|p| !hidden.iter().any(|(id, _)| p[0] == *id)) {
+fn corner(all: &[Panel]) -> Option<&'static str> {
+    let with_icon = || all.iter().filter(|p| p.notifies());
+    if !with_icon().all(Panel::is_replaced) {
         return None;
     }
-    Some(match with_icon.first()?[2].as_str()? {
+    Some(match with_icon().next()?.edge.as_str() {
         "top" => "TopRight",
         "left" => "BottomLeft",
         _ => "BottomRight",
@@ -289,29 +391,33 @@ fn notices_at() -> Option<String> {
 /// Writes that setting (None takes it out) as KDE's own programs do, and tells Plasma of it.
 fn show_notices_at(place: Option<&str>) -> Result<(), String> {
     let (name, group, key) = NOTICES;
-    let file = desktop::config_home().join(name);
-    // (The file may be a link into a folder of settings files.)
-    let file = file.canonicalize().unwrap_or(file);
-    let (old, there) = match std::fs::read_to_string(&file) {
-        Ok(t) => (t, true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
-        Err(e) => return Err(e.to_string()),
-    };
-    let new = file.with_extension("glassbar");
-    if there {
-        // With the rights it has.
-        std::fs::copy(&file, &new).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&new, desktop::with_ini_value(&old, group, key, place)).and_then(|_| std::fs::rename(&new, &file)).map_err(|e| e.to_string())?;
+    desktop::change_settings(name, |old| desktop::with_ini_value(old, group, key, place)).map_err(|e| e.to_string())?;
     let changed = std::collections::HashMap::from([(group.trim_matches(['[', ']']), vec![key.as_bytes()])]);
     bus::session().ok_or("no bus")?.emit_signal(None::<&str>, format!("/{name}"), "org.kde.kconfig.notify", "ConfigChanged", &(changed,)).map_err(|e| e.to_string())
 }
 
+/// Plasma's shell does not run (the session ends): when it ended it saved the panels as they
+/// were, away. Its settings say where they belong again, for its next start.
+fn back_in_its_settings(panels: &[(i64, i64)]) -> std::io::Result<()> {
+    desktop::change_settings("plasma-org.kde.plasma.desktop-appletsrc", |old| settings_with_panels(old, panels))
+}
+
+fn settings_with_panels(old: &str, panels: &[(i64, i64)]) -> String {
+    let mut text = old.to_owned();
+    for (id, home) in panels {
+        let group = format!("[Containments][{id}]");
+        if desktop::ini_value(&text, &group, "lastScreen").is_some_and(|s| s == NOWHERE.to_string()) {
+            text = desktop::with_ini_value(&text, &group, "lastScreen", Some(&home.to_string()));
+        }
+    }
+    text
+}
+
 /// Gives Plasma's panel and keys back. Does nothing when there is no `plasma.json` (they were
-/// given back already).
-pub fn restore(data: &Path) {
-    let Ok(_busy) = BUSY.lock() else { return };
-    let Some(taken) = Taken::read(data) else { return };
+/// given back already). False when Plasma's shell did not answer: the file stays, for another try.
+pub fn restore(data: &Path) -> bool {
+    let Ok(_busy) = BUSY.lock() else { return false };
+    let Some(taken) = Taken::read(data) else { return true };
     for n in &taken.keys {
         let (theirs, mine) = (plasmas(*n), ours(*n));
         let none: &[Keys] = &[];
@@ -320,12 +426,14 @@ pub fn restore(data: &Path) {
             crate::log(&format!("key {n}: {e}"));
         }
     }
-    if !taken.panels.is_empty() {
-        let back = json!(taken.panels);
-        // (A screen that went in the meantime is the first one now.)
-        if let Err(e) = script(&format!("const back = {back}; panels().forEach(p => {{ const b = back.find(b => b[0] == p.id); if (b && p.screen == {NOWHERE}) p.screen = b[1] < screenCount ? b[1] : 0 }})")) {
-            // Plasma's shell is not there: it brings its panel back itself when it starts.
-            crate::log(&format!("panels: {e}"));
+    let mut done = true;
+    if !taken.panels.is_empty()
+        && let Err(e) = script(&back(&taken.panels))
+    {
+        crate::log(&format!("panels: {e}"));
+        done = !bus::has(SHELL);
+        if done && let Err(e) = back_in_its_settings(&taken.panels) {
+            crate::log(&format!("Plasma's settings: {e}"));
         }
     }
     // (Unless the person chose another place in the meantime.)
@@ -335,8 +443,11 @@ pub fn restore(data: &Path) {
     {
         crate::log(&format!("notifications: {e}"));
     }
-    let _ = std::fs::remove_file(data.join(FILE));
-    crate::log("Plasma's panel and keys given back");
+    if done {
+        let _ = std::fs::remove_file(data.join(FILE));
+        crate::log("Plasma's panel and keys given back");
+    }
+    done
 }
 
 // ---------- Keys ----------
@@ -454,12 +565,13 @@ pub fn guard(pid: u32) {
     while proc::alive(pid) {
         wake::wait(&[end.as_ref().map_or(-1, |e| e.as_raw_fd())], if end.is_some() { -1 } else { 500 });
     }
+    let ran = from.elapsed();
     let crashed = std::fs::remove_file(data.join(CRASHED)).is_ok();
     std::thread::sleep(Duration::from_millis(800));
     if app::runs() {
         return;
     }
-    if crashed && from.elapsed() > Duration::from_secs(60) {
+    if crashed && ran > Duration::from_secs(60) {
         crate::log("guard: Glassbar crashed, starting it again");
         if let Ok(exe) = std::env::current_exe()
             && platform::run(&[exe.to_string_lossy().into_owned(), "--signin".into()], None, "glassbar")
@@ -470,7 +582,10 @@ pub fn guard(pid: u32) {
             }
         }
     }
-    restore(&data);
+    // (While KWin starts again Plasma's shell may be there and not answer.)
+    while !restore(&data) && from.elapsed() < Duration::from_secs(60) + ran && !app::runs() {
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }
 
 // ---------- The wallpaper ----------
@@ -527,18 +642,36 @@ mod tests {
 
     #[test]
     fn only_the_panels_glassbar_stands_in_for_are_hidden() {
-        let list = r#"[[2,0,"bottom",["org.kde.plasma.kickoff","org.kde.plasma.icontasks"]],[5,1,"top",["org.kde.plasma.appmenu"]],[6,1,"left",["org.kde.plasma.taskmanager"]],[7,77,"bottom",[]]]"#;
-        assert_eq!(panels_to_hide(list), [(2, 0), (6, 1), (7, 77)]);
-        assert!(panels_to_hide("").is_empty() && panels_to_hide("Error: locked").is_empty());
+        let list = r#"[2,[[2,0,"bottom",["org.kde.plasma.kickoff","org.kde.plasma.icontasks"],0],[5,1,"top",["org.kde.plasma.appmenu"],1],[6,1,"left",["org.kde.plasma.taskmanager"],1]]]"#;
+        let replaced: Vec<i64> = panels(list).iter().filter(|p| p.is_replaced()).map(|p| p.id).collect();
+        assert_eq!(replaced, [2, 6]);
+        assert!(panels("").is_empty() && panels("Error: locked").is_empty());
+    }
+
+    #[test]
+    fn a_panel_belongs_where_it_was_before_glassbar() {
+        // As Plasma 6.7 tells it, and as those before do: in sight, away, away since its start,
+        // and on a screen that is not connected.
+        let list = r#"[2,[[1,1,"bottom",[],1],[2,77,"bottom",[],1],[3,77,"bottom",[],77],[4,3,"bottom",[],3],
+            [5,1,"bottom",[],1],[6,-1,"bottom",[],1],[7,-1,"bottom",[],77],[8,-1,"bottom",[],3]]]"#;
+        let homes: Vec<(i64, i64)> = panels(list).iter().map(|p| (p.id, p.home)).collect();
+        assert_eq!(homes, [(1, 1), (2, 1), (3, 0), (5, 1), (6, 1), (7, 0)]);
+    }
+
+    #[test]
+    fn plasmas_settings_say_where_its_panels_belong() {
+        let old = "[Containments][2]\nlastScreen=77\nlocation=4\n\n[Containments][2][Applets][3]\nplugin=x\n\n[Containments][5]\nlastScreen=1\n";
+        let new = settings_with_panels(old, &[(2, 1), (5, 0), (9, 0)]);
+        assert_eq!(new, old.replace("lastScreen=77", "lastScreen=1"));
+        assert_eq!(settings_with_panels(&new, &[(2, 1)]), new);
     }
 
     #[test]
     fn notifications_keep_their_corner() {
-        let one = |place: &str| format!(r#"[[2,0,"{place}",["org.kde.plasma.icontasks","org.kde.plasma.systemtray"]]]"#);
-        assert_eq!(["bottom", "top", "left", "right"].map(|p| corner(&one(p), &[(2, 0)])), [Some("BottomRight"), Some("TopRight"), Some("BottomLeft"), Some("BottomRight")]);
-        let bar = r#"[[2,0,"bottom",["org.kde.plasma.icontasks"]],[5,0,"top",["org.kde.plasma.systemtray"]]]"#;
-        assert_eq!(corner(bar, &[(2, 0)]), None, "their icon is on the bar that stays");
-        assert_eq!((corner("[]", &[]), corner("", &[])), (None, None));
+        let one = |id, edge: &str, widgets: &[&str]| Panel { id, home: 0, edge: edge.into(), widgets: widgets.iter().map(|w| format!("org.kde.plasma.{w}")).collect() };
+        assert_eq!(["bottom", "top", "left", "right"].map(|e| corner(&[one(2, e, &["icontasks", "systemtray"])])), [Some("BottomRight"), Some("TopRight"), Some("BottomLeft"), Some("BottomRight")]);
+        assert_eq!(corner(&[one(2, "bottom", &["icontasks"]), one(5, "top", &["systemtray"])]), None, "their icon is on the bar that stays");
+        assert_eq!(corner(&[]), None);
     }
 
     #[test]
