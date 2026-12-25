@@ -1,7 +1,8 @@
 # Glassbar: what it promises
 
 Glassbar replaces the Windows 11 taskbar with a floating glass dock, centred at the bottom of
-each screen. It does what the taskbar does, faster, and nothing else.
+each screen. It does what the taskbar does, faster, and nothing else. On Linux it does the same
+for Plasma's panel ([below](#on-linux)).
 
 ## Promises
 
@@ -44,6 +45,26 @@ each screen. It does what the taskbar does, faster, and nothing else.
   keeps crashing (a guard process restores it; after a single crash it starts Glassbar again).
   Signing out with Glassbar set to start with Windows leaves the taskbar on auto-hide, so it
   does not flash up at the next sign-in.
+
+## On Linux
+
+The same promises, in KDE Plasma 6 (6.4 or later) on Wayland: Meta for the Windows key, Plasma's
+panel for the taskbar, its tray, its System Settings, Spectacle and System Monitor for Windows'
+own. What is different:
+
+- **Plasma keeps what is Plasma's.** While Glassbar runs, the panel along the bottom (and any that
+  lists windows) is out of sight, and Meta, Meta+S and Meta+1…9 are the dock's; a bar along the
+  top stays. Notifications are Plasma's own, in their corner. The panel, the keys and the
+  notifications' place come back on quitting, on uninstall, and if Glassbar is killed or keeps
+  crashing.
+- **Installed by one file, for one person.** The AppImage asks nothing and needs no root. It
+  installs itself, starts at sign-in, and reads the settings file of the Windows version.
+- **The live glass needs Plasma 6.7**, the first that can leave the dock out of the picture it
+  takes. Before it, the dock's glass is made from the wallpaper and the panels have KWin's blur.
+- **Left out, because Plasma has no way to do it:** hiding the dock from screenshots, previews as
+  live video, opening Plasma's list of past notifications. Run as administrator and the quick
+  link menu are Windows' own.
+- GNOME (no layer shell) and X11 sessions are not supported.
 
 ## On purpose, not in Glassbar
 

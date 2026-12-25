@@ -1,0 +1,53 @@
+# Checks a release from what was published: the setup file and the bundle with Sofa are downloaded
+# from it, the archive is opened, and the published Glassbar goes through the desktop checks in a
+# real Plasma. Run by hand after a release: gh workflow run published.yml -f version=1.1.0
+name: Published
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release's version, without the v
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ inputs.version }}
+      - name: The published files
+        run: |
+          mkdir -p dist published
+          gh release download "v$VERSION" --dir published
+          ls -l published
+          cp "published/Glassbar-Setup-$VERSION-x86_64.AppImage" dist/
+          chmod +x dist/*.AppImage
+      - name: The bundle
+        run: |
+          mkdir bundle
+          tar -xzvf published/Glassbar-"$VERSION"-with-Sofa-*-linux.tar.gz -C bundle
+          test "$(find bundle -name '*.AppImage' -perm -u+x | wc -l)" = 2
+          test -s "$(find bundle -name README.txt)"
+          cmp "$(find bundle -name 'Glassbar-Setup-*.AppImage')" "dist/Glassbar-Setup-$VERSION-x86_64.AppImage"
+      - name: The QA's hands
+        run: |
+          cargo build --release --example poke
+          cp target/release/examples/poke dist/
+      - name: Devices KWin draws with
+        run: for m in udmabuf vgem uinput fuse; do sudo modprobe $m || echo "no $m"; done
+      - name: Desktop checks in Plasma
+        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" archlinux:latest bash /w/qa/container.sh "desktop.sh dist/Glassbar-Setup-$VERSION-x86_64.AppImage dist/poke"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: published-linux
+          path: shots/

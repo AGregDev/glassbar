@@ -2,10 +2,12 @@
 //! the launcher, the pop-ups (window previews, names, hidden tray icons), the menus, and what
 //! each click, key and Windows event does. Drawing is in `view.rs`.
 
-use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
+use crate::apps::{self, Icons};
 use crate::draw::Rect;
 use crate::gfx::{Gfx, Surface};
-use crate::glass::{self, Screen};
+use crate::glass::Screen;
+use crate::os::{self, Win};
+use crate::pins::{Entry, Launch, Pin};
 use crate::search::{self, Found, Kind};
 use crate::status::{self, Status};
 use crate::store::Store;
@@ -14,9 +16,6 @@ use crate::tray::{self, Press};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use windows::Win32::Foundation::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// The dock's measures in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
@@ -99,7 +98,7 @@ impl Spot {
 }
 
 pub struct Bar {
-    pub hwnd: HWND,
+    pub hwnd: Win,
     pub surface: Option<Surface>,
     pub screen: Screen,
     /// The window's place on the screen, in pixels.
@@ -119,7 +118,7 @@ pub struct Bar {
     /// its reserved space to the window.
     pub maxed: bool,
     /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
-    pub edge: Option<HWND>,
+    pub edge: Option<Win>,
     pub dirty: bool,
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
     /// it was last made for (x, y, w, h).
@@ -272,7 +271,7 @@ impl PopupKind {
 }
 
 pub struct Popup {
-    pub hwnd: HWND,
+    pub hwnd: Win,
     pub surface: Option<Surface>,
     pub kind: Option<PopupKind>,
     pub bar: usize,
@@ -296,7 +295,7 @@ pub enum LSpot {
 }
 
 pub struct Launcher {
-    pub hwnd: HWND,
+    pub hwnd: Win,
     pub surface: Option<Surface>,
     pub open: bool,
     pub query: String,
@@ -335,6 +334,9 @@ pub enum MenuOn {
     Item(usize),
     Bar,
     LauncherRow(usize),
+    /// A tray icon's own menu, drawn by us (`linux/tray.rs`; Windows' programs show their own).
+    #[cfg(target_os = "linux")]
+    Tray,
 }
 
 /// Menu command numbers.
@@ -345,6 +347,7 @@ pub mod cmd {
     pub const ADMIN: u32 = 4;
     pub const LOCATION: u32 = 5;
     pub const TASK_MANAGER: u32 = 20;
+    #[cfg(windows)]
     pub const TASKBAR_SETTINGS: u32 = 21;
     pub const AUTO_HIDE: u32 = 22;
     pub const ALL_DISPLAYS: u32 = 23;
@@ -379,10 +382,12 @@ pub struct MenuLine {
     pub image: Option<PathBuf>,
     /// An on/off setting: drawn with a switch (on: `checked`).
     pub toggle: bool,
+    /// Opens more lines in its place (a tray icon's submenu).
+    pub more: bool,
 }
 
-fn line(cmd: u32, text: &str) -> MenuLine {
-    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false }
+pub fn line(cmd: u32, text: &str) -> MenuLine {
+    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false, more: false }
 }
 
 fn with_icon(cmd: u32, text: &str, icon: &'static str) -> MenuLine {
@@ -403,7 +408,7 @@ pub struct App {
     pub cache: PathBuf,
     pub store: Store,
     pub gfx: Gfx,
-    pub main: HWND,
+    pub main: Win,
     pub bars: Vec<Bar>,
     pub launcher: Launcher,
     pub popup: Popup,
@@ -518,7 +523,7 @@ impl App {
                 Some(o) => items[o].windows.push(t.hwnd),
                 None => {
                     let entry = self.entries.iter().position(|e| apps::belongs(Some(&e.app_id), e.exe.as_deref(), t));
-                    let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| if t.exe.is_empty() || self.qa { t.title.clone() } else { apps::program_name(&t.exe) });
+                    let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| apps::task_name(t, self.qa));
                     items.push(Item { key: t.group(), name, pin: None, entry, windows: vec![t.hwnd], exe: (!t.exe.is_empty()).then(|| t.exe.clone()), aumid: t.aumid.clone(), icon_key: t.group() });
                 }
             }
@@ -548,31 +553,7 @@ impl App {
             self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
             return;
         }
-        let mut sources = Vec::new();
-        if let Some(pi) = it.pin {
-            let p = &self.pins[pi];
-            if let Some(l) = &p.link {
-                sources.push(IconSource::Shell(l.clone()));
-            }
-            if let Some(a) = &p.app_id {
-                sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
-            }
-        } else if let Some(a) = &it.aumid {
-            sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
-        }
-        // QA's stand-ins are all glassbar.exe; the icon they were given is on the window.
-        if self.qa
-            && let Some(&w) = it.windows.first()
-        {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
-        }
-        if let Some(e) = &it.exe {
-            sources.push(IconSource::Exe(e.clone()));
-            sources.push(IconSource::Shell(e.clone()));
-        }
-        if let Some(&w) = it.windows.first() {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
-        }
+        let sources = apps::icon_sources(it.pin.map(|p| &self.pins[p]), it, self.qa);
         self.icon_files.insert(it.icon_key.clone(), IconState::Pending);
         self.icons.ask(&it.icon_key, sources);
     }
@@ -629,27 +610,7 @@ impl App {
     /// Whether the program in front covers a whole screen (a game, a video): the dock on that
     /// screen steps aside until it does not.
     pub fn check_covered(&mut self) {
-        // The window in front now (the tracker's may lag behind a game taking the screen).
-        // SAFETY: reads which window is in front.
-        let now_fg = unsafe { GetForegroundWindow() }.0 as isize;
-        let fg = if now_fg != 0 { now_fg } else { self.tracker.foreground };
-        // Full screen as Windows sees it too (a game, a presentation), as the taskbar does.
-        // (Not for Sofa, which Windows may also count as full screen: see covers_screen.)
-        let sofa = fg != 0 && crate::tasks::class_of(HWND(fg as *mut _)) == "SofaNative";
-        // Windows' own overlays (the input experience behind the emoji panel and the touch
-        // keyboard, Start, search) can be in front as a screen-sized window that shows nothing:
-        // Windows then reports full screen too, but no program is. The dock stays usable.
-        let overlay = fg != 0 && shell_overlay(HWND(fg as *mut _));
-        let busy = !self.qa && !sofa && !overlay && crate::platform::full_screen_busy();
-        // With "Show over full-screen windows", only a game (or a presentation) puts the dock
-        // away: a video or an app filling the screen keeps it, as if it were not full screen.
-        let over = self.store.flag("overFullScreen");
-        let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
-        let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
-        // A maximized program window in front, with the dock always shown: that screen's dock
-        // steps aside and the window gets the whole screen.
-        let always = !(self.store.flag("autoHide") && !self.qa);
-        let zoomed = if always && !full && fg != 0 && maximized_program(HWND(fg as *mut _), self.qa) { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        let (on, zoomed) = os::front_covers(self);
         let mut edges = false;
         for i in 0..self.bars.len() {
             let maxed = zoomed == Some(self.bars[i].screen.handle);
@@ -669,10 +630,7 @@ impl App {
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
             if let Some(e) = self.bars[i].edge {
-                // SAFETY: restacks our own window without moving or activating it.
-                unsafe {
-                    let _ = SetWindowPos(e, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
-                }
+                os::raise(e);
             }
             let covered = on == Some(self.bars[i].screen.handle);
             if covered != self.bars[i].covered {
@@ -719,15 +677,11 @@ impl App {
             crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
         }
         let b = &self.bars[i];
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            if let Some(e) = b.edge {
-                // The strip that brings the dock out: the bottom edge under the dock only.
-                let a = b.screen.area;
-                let (ex, ew) = if b.w > 0 { (b.x, b.w) } else { (a.left + (a.right - a.left) / 3, (a.right - a.left) / 3) };
-                let _ = SetWindowPos(e, Some(HWND_TOPMOST), ex, a.bottom - 2, ew, 2, SWP_NOACTIVATE);
-                let _ = ShowWindow(e, if auto && !b.covered && !show { SW_SHOWNA } else { SW_HIDE });
-            }
+        if let Some(e) = b.edge {
+            // The strip that brings the dock out: the bottom edge under the dock only.
+            let a = b.screen.area;
+            let (ex, ew) = if b.w > 0 { (b.x, b.w) } else { (a.left + (a.right - a.left) / 3, (a.right - a.left) / 3) };
+            os::place_edge(e, ex, a.bottom - 2, ew, auto && !b.covered && !show);
         }
         self.bars[i].dirty = true;
         if show && crate::watch_status(self.main) {
@@ -748,11 +702,7 @@ impl App {
         let drop = ((1.0 - e) * (b.h as f32 + size::GAP * b.screen.scale + 4.0)).round() as i32;
         b.slide_y = drop;
         let visible = t > 0.0;
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - b.room, b.w, b.h + b.room, flags);
-        }
+        os::move_bar(b.hwnd, b.x, b.y + drop - b.room, b.w, b.h + b.room, visible);
         if !visible {
             // A hidden dock costs nothing: no screen duplication kept open (it can also keep a
             // full-screen game from going straight to the screen).
@@ -772,10 +722,7 @@ impl App {
                 && auto
                 && !self.bars[i].covered
             {
-                // SAFETY: shows our own window without activating it.
-                unsafe {
-                    let _ = ShowWindow(e, SW_SHOWNA);
-                }
+                os::show_edge(e);
             }
             // Its pop-up goes with it, unless the dock is about to slide up for that pop-up (a
             // panel open while the docks were made again).
@@ -824,11 +771,7 @@ impl App {
         if !self.any_hides() || self.launcher.open {
             return self.bars.iter().any(|b| b.out);
         }
-        let mut p = POINT::default();
-        // SAFETY: reads the pointer position into a local.
-        unsafe {
-            let _ = GetCursorPos(&mut p);
-        }
+        let (px, py) = os::pointer();
         let mut any = false;
         for i in 0..self.bars.len() {
             let hides = self.hides(i);
@@ -836,8 +779,8 @@ impl App {
             if !b.out || !hides {
                 continue;
             }
-            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
-            let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
+            let near = px >= b.x - 8 && px < b.x + b.w + 8 && py >= b.y - 8;
+            let on_popup = self.popup.kind.is_some() && self.popup.bar == i && px >= self.popup.x && px < self.popup.x + self.popup.w && py >= self.popup.y && py < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
             if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
                 any = true;
@@ -884,17 +827,19 @@ impl App {
         self.hide_popup();
         match spot {
             Spot::Launcher => match press {
-                Press::Right => self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x58)]),
+                // Without a menu of the system's own, the dock's (below).
+                Press::Right if os::START_MENU => os::press(os::Keys::StartMenu),
+                Press::Right => {}
                 _ => self.toggle_launcher(Some(bar)),
             },
             // A right click is the dock's menu alone.
             Spot::TaskView if press == Press::Right => {}
             Spot::Sofa if press == Press::Right => {}
-            Spot::TaskView => self.press_keys(&[VK_LWIN, VK_TAB]),
+            Spot::TaskView => os::press(os::Keys::TaskView),
             Spot::Sofa => {
                 // Sofa runs once: starting it again brings the running one forward.
                 if let Some(exe) = &self.sofa {
-                    apps::launch(&apps::Launch::Open(exe.to_string_lossy().into_owned()), false);
+                    apps::launch(&Launch::Open(exe.to_string_lossy().into_owned()), false);
                 }
             }
             Spot::Item(i) => {
@@ -935,22 +880,10 @@ impl App {
                 }
             }
         }
-        if press == Press::Right && !matches!(spot, Spot::Item(_) | Spot::Tray(_) | Spot::Launcher) {
+        if press == Press::Right && !matches!(spot, Spot::Item(_) | Spot::Tray(_)) && !(os::START_MENU && spot == Spot::Launcher) {
             self.bar_menu(bar, spot);
         }
         self.dirty_bars();
-    }
-
-    fn press_keys(&self, keys: &[VIRTUAL_KEY]) {
-        crate::log(&format!("action keys {:?}", keys.iter().map(|k| k.0).collect::<Vec<_>>()));
-        if !self.qa {
-            crate::platform::press(keys);
-        }
-    }
-
-    /// Shows the desktop (Win+D), from the corner of the screen.
-    pub fn show_desktop(&self) {
-        self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x44)]);
     }
 
     /// Left click on a button: start the app, bring its window forward, minimize it when it is
@@ -1063,7 +996,7 @@ impl App {
     fn item_menu(&mut self, bar: usize, i: usize) {
         let Some(it) = self.items.get(i).cloned() else { return };
         let mut m = Vec::new();
-        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
+        self.recent_docs = os::recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
         if !self.recent_docs.is_empty() {
             m.push(line(0, "Recent"));
             for (n, (name, _)) in self.recent_docs.iter().enumerate() {
@@ -1074,7 +1007,9 @@ impl App {
         if self.launch_of(i).is_some() {
             let image = self.icon_of(&it.icon_key).cloned();
             m.push(MenuLine { image, ..with_icon(cmd::OPEN_NEW, &it.name, "app") });
-            m.push(with_icon(cmd::ADMIN, "Run as administrator", "shield"));
+            if let Some(admin) = os::ADMIN {
+                m.push(with_icon(cmd::ADMIN, admin, "shield"));
+            }
         }
         if it.exe.is_some() {
             m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
@@ -1090,7 +1025,7 @@ impl App {
 
     fn bar_menu(&mut self, bar: usize, spot: Spot) {
         let m = vec![
-            with_icon(cmd::TASK_MANAGER, "Task Manager", "activity"),
+            with_icon(cmd::TASK_MANAGER, os::TASK_MANAGER, "activity"),
             sep(),
             toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
@@ -1120,7 +1055,7 @@ impl App {
         let kind = PopupKind::Menu;
         let (w, h) = crate::view::popup_size(self, &kind, s);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
-        let area = work_area_at(x, y);
+        let area = os::work_area_at(x, y);
         let gap = (8.0 * s) as i32;
         let (mut px, mut py) = if above { (x - w / 2, y - h - gap) } else { (x + 2, y + 2) };
         if !above && py + h > area.bottom - gap {
@@ -1133,11 +1068,8 @@ impl App {
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
         // Drawn before it shows: never a frame of the last pop-up's picture.
-        crate::draw_popup_now(self);
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        crate::frame::draw_popup_now(self);
+        os::show_popup(&self.popup);
         crate::start_panel_timer(self.main);
     }
 
@@ -1192,7 +1124,7 @@ impl App {
             (Some(MenuOn::Item(i)), cmd::CLOSE) => self.close_item(i),
             (Some(MenuOn::Item(i)), cmd::LOCATION) => {
                 if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
-                    open_location(&exe);
+                    os::open_location(&exe);
                 }
             }
             (Some(MenuOn::Item(_)), n) if n >= cmd::RECENT => {
@@ -1227,12 +1159,15 @@ impl App {
             (Some(MenuOn::LauncherRow(r)), cmd::LOCATION) => {
                 if let Some(exe) = self.launcher.rows.get(r).and_then(|f| f.entry).and_then(|e| self.entries[e].exe.clone()) {
                     self.close_launcher();
-                    open_location(&exe);
+                    os::open_location(&exe);
                 }
             }
             (_, cmd::TASK_MANAGER) => {
-                apps::launch(&Launch::Open("taskmgr.exe".into()), false);
+                apps::launch(&os::task_manager(), false);
             }
+            #[cfg(target_os = "linux")]
+            (Some(MenuOn::Tray), n) => crate::tray::menu_pick(n),
+            #[cfg(windows)]
             (_, cmd::TASKBAR_SETTINGS) => {
                 apps::launch(&Launch::Open("ms-settings:taskbar".into()), false);
             }
@@ -1240,7 +1175,7 @@ impl App {
                 let on = !self.store.flag("autoHide");
                 self.store.set("autoHide", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(os::id(self.main), crate::WM_SCREENS, 0);
             }
             (_, cmd::OVER_FULL_SCREEN) => {
                 let on = !self.store.flag("overFullScreen");
@@ -1252,7 +1187,7 @@ impl App {
                 let on = !self.store.flag("allDisplays");
                 self.store.set("allDisplays", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(os::id(self.main), crate::WM_SCREENS, 0);
             }
             (_, cmd::AUTOSTART) => {
                 let on = !self.store.flag("launchAtLogin");
@@ -1305,7 +1240,7 @@ impl App {
                     self.show_label(bar, spot, name);
                 }
             }
-            Spot::Launcher => self.show_label(bar, spot, "Start".into()),
+            Spot::Launcher => self.show_label(bar, spot, os::LAUNCHER_NAME.into()),
             Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
             Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
             Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
@@ -1325,7 +1260,7 @@ impl App {
                 self.show_label(bar, spot, tip);
             }
             Spot::Clock => {
-                let tip = long_date();
+                let tip = os::long_date();
                 self.show_label(bar, spot, tip);
             }
             Spot::Media => {
@@ -1406,11 +1341,8 @@ impl App {
         self.popup.y += self.popup.h - h;
         (self.popup.w, self.popup.h) = (w, h);
         // The new page drawn at its size first, then the window moved: no stretched frame.
-        crate::draw_popup_now(self);
-        // SAFETY: moves our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        crate::frame::draw_popup_now(self);
+        os::show_popup(&self.popup);
     }
 
     /// A slider moved to `frac` (0 to 1) of its width.
@@ -1436,7 +1368,7 @@ impl App {
                 }
             }
             _ => {
-                crate::controls::set_brightness(v, self.main.0 as isize);
+                crate::controls::set_brightness(v, os::id(self.main));
                 self.controls.brightness = Some(v);
             }
         }
@@ -1444,13 +1376,13 @@ impl App {
     }
 
     fn panel_tile(&mut self, t: u8) {
-        let main = self.main.0 as isize;
+        let main = os::id(self.main);
         match t {
             tile::WIFI => {
                 if let Some(on) = self.controls.wifi {
                     crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
                 } else {
-                    status::open("ms-settings:network");
+                    os::open_settings(os::Page::Network);
                 }
             }
             tile::BLUETOOTH => {
@@ -1465,17 +1397,17 @@ impl App {
             }
             tile::MORE_NETWORK => {
                 self.hide_popup();
-                status::open("ms-settings:network");
+                os::open_settings(os::Page::Network);
             }
             tile::MORE_TASKBAR => {
                 self.hide_popup();
-                status::open("ms-settings:taskbar");
+                os::open_settings(os::Page::Taskbar);
             }
             // Back from the dock or power page.
             tile::BACK => self.go_page(PopupKind::Control),
             tile::MORE_SOUND => {
                 self.hide_popup();
-                status::open("ms-settings:sound");
+                os::open_settings(os::Page::Sound);
             }
             tile::MUTE => {
                 if let Some(v) = status::toggle_mute(self.status.volume) {
@@ -1485,12 +1417,11 @@ impl App {
             }
             tile::CAPTURE => {
                 self.hide_popup();
-                // Win+Shift+S: Windows' own screen capture.
-                self.press_keys(&[VK_LWIN, VK_SHIFT, VIRTUAL_KEY(0x53)]);
+                os::press(os::Keys::Capture);
             }
             tile::SETTINGS => {
                 self.hide_popup();
-                status::open("ms-settings:");
+                os::open_settings(os::Page::Settings);
             }
             tile::POWER => {
                 crate::log("panel Power");
@@ -1501,6 +1432,7 @@ impl App {
             tile::PREVIOUS => self.media_command(crate::media::Cmd::Previous),
             tile::PLAY => self.media_command(crate::media::Cmd::Toggle),
             tile::NEXT => self.media_command(crate::media::Cmd::Next),
+            #[cfg(windows)]
             tile::NOTIFICATIONS => {
                 self.hide_popup();
                 status::open_notifications();
@@ -1541,9 +1473,9 @@ impl App {
     fn load_page(&mut self, kind: &PopupKind) {
         match kind {
             PopupKind::Control | PopupKind::Network => {
-                crate::controls::refresh(self.main.0 as isize);
+                crate::controls::refresh(os::id(self.main));
                 if *kind == PopupKind::Network {
-                    crate::controls::refresh_network(self.main.0 as isize);
+                    crate::controls::refresh_network(os::id(self.main));
                 } else {
                     self.status_tick();
                 }
@@ -1575,10 +1507,10 @@ impl App {
         self.popup.dirty = true;
     }
 
-    /// The network page: a wired adapter's switch (Windows asks for consent).
+    /// The network page: a wired adapter's switch (the system may ask for consent).
     fn network_wired(&mut self, n: usize) {
         let Some(w) = self.controls.wired.get(n).cloned() else { return };
-        crate::controls::set_wired(&w.name, !w.enabled, self.main.0 as isize);
+        crate::controls::set_wired(&w.name, !w.enabled, os::id(self.main));
         self.controls = crate::controls::snapshot();
     }
 
@@ -1590,11 +1522,11 @@ impl App {
             return;
         }
         if net.saved || !net.secure {
-            crate::controls::join_wlan(&net, self.main.0 as isize);
+            crate::controls::join_wlan(&net, os::id(self.main));
             self.controls = crate::controls::snapshot();
         } else {
             self.hide_popup();
-            status::open("ms-settings:network-wifi");
+            os::open_settings(os::Page::Wifi);
         }
     }
 
@@ -1628,7 +1560,7 @@ impl App {
                 continue;
             }
             self.icon_files.insert(key.clone(), IconState::Pending);
-            self.icons.ask(&key, vec![IconSource::Exe(exe.clone()), IconSource::Shell(exe)]);
+            self.icons.ask(&key, apps::program_icon(&exe));
         }
     }
 
@@ -1693,11 +1625,8 @@ impl App {
             self.popup.h = h;
             self.popup.hover = None;
             // Drawn before it shows or moves: never a frame of the last pop-up's picture.
-            crate::draw_popup_now(self);
-            // SAFETY: moves and shows our own window without activating it.
-            unsafe {
-                let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
+            crate::frame::draw_popup_now(self);
+            os::show_popup(&self.popup);
         } else {
             self.popup.dirty = true;
         }
@@ -1721,14 +1650,11 @@ impl App {
         }
         self.popup.kind = None;
         self.popup.hover = None;
-        crate::view::drop_thumbnails(&mut self.popup);
+        os::drop_thumbnails(&mut self.popup);
         if self.any_hides() {
             crate::autohide_soon(self.main);
         }
-        // SAFETY: hides our own window.
-        unsafe {
-            let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
-        }
+        os::hide(self.popup.hwnd);
     }
 
     /// A click in the pop-up.
@@ -1814,12 +1740,8 @@ impl App {
 
     /// Whether the pointer is off the dock it belongs to and off the pop-up.
     pub fn pointer_left(&self) -> bool {
-        let mut p = POINT::default();
-        // SAFETY: reads the pointer position into a local.
-        unsafe {
-            let _ = GetCursorPos(&mut p);
-        }
-        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| p.x >= x - m && p.x < x + w + m && p.y >= y - m && p.y < y + h + m;
+        let (px, py) = os::pointer();
+        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| px >= x - m && px < x + w + m && py >= y - m && py < y + h + m;
         let on_popup = inside(self.popup.x, self.popup.y, self.popup.w, self.popup.h + 14, 0);
         let on_bar = self.bars.get(self.popup.bar).is_some_and(|b| inside(b.x, b.y, b.w, b.h, 0));
         !on_popup && !on_bar
@@ -1832,7 +1754,7 @@ impl App {
         for icon in &self.tray {
             let key = icon.picture_key();
             if !self.gfx.has_raw(&key)
-                && let Some((w, h, px)) = tray::pixels(icon.hicon)
+                && let Some((w, h, px)) = icon.pixels()
             {
                 self.gfx.put_raw(&key, w, h, &px);
             }
@@ -1883,49 +1805,6 @@ impl App {
         } else {
             self.open_launcher(bar);
         }
-    }
-
-    /// Windows' Start menu opened all the same (`startwatch`): the launcher takes its place.
-    /// Windows lets nothing come in front of Start while it opens, so Start gets Esc and the
-    /// launcher asks for the keyboard until it has it (`start_step`). False when that is not
-    /// needed: this press already closed the launcher, and only Start is left to close.
-    pub fn start_shown(&mut self) -> bool {
-        crate::log("Windows' Start opened: the launcher takes its place");
-        let closing = !self.launcher.open && now() - self.launcher.toggled_at < 1000.0;
-        self.close_start();
-        if !self.launcher.open && !closing {
-            self.launcher.toggled_at = now();
-            self.open_launcher(None);
-        }
-        !closing
-    }
-
-    /// Esc to Windows' Start, only while it (or another of Windows' own overlays) is in front.
-    fn close_start(&self) {
-        // SAFETY: reads which window is in front.
-        let front = unsafe { GetForegroundWindow() };
-        if front != self.launcher.hwnd && shell_overlay(front) {
-            self.press_keys(&[VK_ESCAPE]);
-        }
-    }
-
-    /// Step `n` (every 40 ms) of putting the launcher in Start's place. True while not done.
-    pub fn start_step(&mut self, n: u32, start_up: bool) -> bool {
-        if !self.launcher.open || n > 25 {
-            return false;
-        }
-        // SAFETY: reads which window is in front.
-        let ours = unsafe { GetForegroundWindow() } == self.launcher.hwnd;
-        if ours && !start_up {
-            crate::log(&format!("the launcher has Start's place after {n} steps"));
-            return false;
-        }
-        if start_up && n.is_multiple_of(5) {
-            self.close_start();
-        } else if !ours {
-            crate::platform::focus(self.launcher.hwnd);
-        }
-        true
     }
 
     /// A controller button (`pad::…`). The PS or Guide button brings the first dock out with a
@@ -2036,7 +1915,7 @@ impl App {
 
     pub fn open_launcher(&mut self, bar: Option<usize>) {
         self.hide_popup();
-        let bar = bar.unwrap_or_else(|| self.bar_under_pointer());
+        let bar = bar.unwrap_or_else(|| os::bar_in_use(&self.bars));
         let Some(b) = self.bars.get(bar) else { return };
         let s = b.screen.scale;
         let (w, h) = ((size::LAUNCHER_W * s) as i32, (size::LAUNCHER_H * s) as i32);
@@ -2050,35 +1929,15 @@ impl App {
         (self.launcher.x, self.launcher.y, self.launcher.w, self.launcher.h) = (x, y, w, h);
         self.launcher.open = true;
         self.launcher.opened_at = now();
-        // SAFETY: reads which window is in front.
-        let fg = unsafe { GetForegroundWindow() };
-        if fg != self.launcher.hwnd && !self.bars.iter().any(|b| b.hwnd == fg) && fg != self.popup.hwnd {
-            // Opened in Start's place: back to the program in front before it, not to Start.
-            self.launcher.before = if shell_overlay(fg) {
-                let real = self.last_active.iter().filter(|(w, _)| !shell_overlay(HWND(**w as *mut _)));
-                real.max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(w, _)| *w)
-            } else {
-                fg.0 as isize
-            };
-        }
+        os::remember_front(self);
         self.search();
         for i in 0..self.bars.len() {
             self.place_bar(i);
         }
         crate::log("launcher open");
         // Drawn before it shows: never a frame of the last search.
-        crate::draw_launcher_now(self);
-        // SAFETY: shows our own window and gives it the keyboard.
-        unsafe {
-            let _ = SetWindowPos(self.launcher.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_SHOWWINDOW);
-        }
-        crate::platform::focus(self.launcher.hwnd);
-        // In front is not enough: with no window holding the keyboard focus, keys arrive as
-        // system keys (Alt+key) and the search box gets nothing.
-        // SAFETY: our own window, on this thread.
-        unsafe {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(self.launcher.hwnd));
-        }
+        crate::frame::draw_launcher_now(self);
+        os::show_launcher(&self.launcher);
         self.launcher.dirty = true;
         crate::refresh_scan(self);
     }
@@ -2092,30 +1951,11 @@ impl App {
         if matches!(self.menu_on, Some(MenuOn::LauncherRow(_))) {
             self.hide_popup();
         }
-        // SAFETY: reads which window is in front, then hides our own window.
-        unsafe {
-            if GetForegroundWindow() == self.launcher.hwnd && self.launcher.before != 0 && !self.qa {
-                let before = HWND(self.launcher.before as *mut _);
-                if IsWindowVisible(before).as_bool() && !IsIconic(before).as_bool() {
-                    crate::platform::focus(before);
-                }
-            }
-            self.launcher.before = 0;
-            let _ = ShowWindow(self.launcher.hwnd, SW_HIDE);
-        }
+        os::hide_launcher(self);
         for i in 0..self.bars.len() {
             self.place_bar(i);
         }
         crate::trim_soon(self.main);
-    }
-
-    fn bar_under_pointer(&self) -> usize {
-        let mut p = POINT::default();
-        // SAFETY: reads the pointer position into a local.
-        unsafe {
-            let _ = GetCursorPos(&mut p);
-        }
-        self.bars.iter().position(|b| p.x >= b.screen.area.left && p.x < b.screen.area.right && p.y >= b.screen.area.top && p.y < b.screen.area.bottom).unwrap_or(0)
     }
 
     /// The launcher's rows for what is typed: search results, or (nothing typed) the apps
@@ -2247,13 +2087,19 @@ impl App {
 
     pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {
         let Some(f) = self.launcher.rows.get(r).cloned() else { return };
-        let mut m = vec![with_icon(cmd::ADMIN, "Run as administrator", "shield")];
+        let mut m = Vec::new();
         if let Some(e) = f.entry {
             let pinned = self.pins.iter().any(|p| p.app_id.as_deref() == Some(self.entries[e].app_id.as_str()));
-            m.insert(0, if pinned { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
-            if self.entries[e].exe.is_some() {
-                m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
-            }
+            m.push(if pinned { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
+        }
+        if let Some(admin) = os::ADMIN {
+            m.push(with_icon(cmd::ADMIN, admin, "shield"));
+        }
+        if f.entry.is_some_and(|e| self.entries[e].exe.is_some()) {
+            m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
+        }
+        if m.is_empty() {
+            return;
         }
         let s = self.launcher.scale;
         self.open_menu(x, y, false, s, m, MenuOn::LauncherRow(r));
@@ -2275,11 +2121,8 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
-        crate::draw_popup_now(self);
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        crate::frame::draw_popup_now(self);
+        os::show_popup(&self.popup);
         crate::start_panel_timer(self.main);
     }
 
@@ -2325,6 +2168,15 @@ impl App {
             } }),
         };
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
+        // Where a pointer finds each button (the middle, in pixels on the screen).
+        let middle = |x: i32, y: i32, r: &Rect| json!([x + (r.x + r.w / 2.0) as i32, y + (r.y + r.h / 2.0) as i32]);
+        let mut places: serde_json::Map<String, Value> = self.bars.first().map(|b| b.hits.iter().map(|(s, r)| (format!("{s:?}"), middle(b.x, b.y, r))).collect()).unwrap_or_default();
+        if self.popup.kind.is_some() {
+            places.extend(self.popup.hits.iter().map(|(s, r)| (format!("popup {s:?}"), middle(self.popup.x, self.popup.y, r))));
+        }
+        if self.launcher.open {
+            places.extend(self.launcher.hits.iter().map(|(s, r)| (format!("launcher {s:?}"), middle(self.launcher.x, self.launcher.y, r))));
+        }
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
@@ -2341,6 +2193,7 @@ impl App {
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
+            "places": places,
             "pad": self.pad.map(Spot::code),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })
@@ -2351,138 +2204,3 @@ fn app_row(entries: &[Entry], i: usize) -> Found {
     Found { name: entries[i].name.clone(), kind: Kind::App, launch: Launch::AppId(entries[i].app_id.clone()), entry: Some(i), glyph: "app" }
 }
 
-/// A program's maximized window with a title bar (not ours, not the desktop's, not hidden).
-/// A QA run counts only its stand-ins.
-fn maximized_program(h: HWND, qa: bool) -> bool {
-    if shell_overlay(h) {
-        return false;
-    }
-    let class = crate::tasks::class_of(h);
-    let ours = if qa { class != "GlassbarStandin" } else { class.starts_with("Glassbar") };
-    if ours || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") {
-        return false;
-    }
-    // SAFETY: reads a window's state and style.
-    unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 && IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() }
-}
-
-/// Whether a window covers its whole screen (a full-screen game or video).
-/// A window that sits over the screen without being a program's: hidden or cloaked (DWM keeps
-/// it, but nothing of it shows), or an overlay of Windows' own shell (the input experience
-/// behind the emoji panel and touch keyboard, Start, search: system apps' CoreWindows). A
-/// Store game's CoreWindow is not one: it comes from elsewhere.
-fn shell_overlay(h: HWND) -> bool {
-    // SAFETY: reads a window's state.
-    let visible = unsafe { IsWindowVisible(h) }.as_bool();
-    if !visible || crate::tasks::cloaked(h) {
-        return true;
-    }
-    if crate::tasks::class_of(h) != "Windows.UI.Core.CoreWindow" {
-        return false;
-    }
-    let mut pid = 0u32;
-    // SAFETY: writes the window's process ID into a local.
-    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    crate::tasks::exe_of(pid).contains("\\windows\\systemapps\\")
-}
-
-/// Whether a full-screen window is a game's: one Windows' Game Bar knows, or a program from a
-/// game library's folder. (A Direct3D game that takes the screen for itself is found by
-/// `full_screen_busy` too.)
-fn game_window(h: HWND) -> bool {
-    const LIBRARIES: [&str; 8] = ["\\steamapps\\", "\\epic games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\battle.net\\"];
-    let mut pid = 0u32;
-    // SAFETY: writes the window's process ID into a local.
-    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-    let exe = crate::tasks::exe_of(pid);
-    LIBRARIES.iter().any(|l| exe.contains(l)) || crate::platform::known_game(&exe)
-}
-
-fn covers_screen(h: HWND) -> bool {
-    if shell_overlay(h) {
-        return false;
-    }
-    let class = crate::tasks::class_of(h);
-    // Sofa fills the screen but is a home screen, not a game: the dock comes out over it.
-    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") || class.starts_with("Glassbar") {
-        return false;
-    }
-    // A maximized window with a title bar is not full screen, though it reaches past the
-    // screen's edges (by its borders) when nothing reserves the bottom (auto-hide): the dock
-    // still comes out over it. (Games maximize without one, and stay full screen.)
-    // SAFETY: reads a window's state and style.
-    let titled = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 };
-    // SAFETY: reads a window's state.
-    if titled && unsafe { IsZoomed(h) }.as_bool() {
-        return false;
-    }
-    let mut r = RECT::default();
-    // SAFETY: reads into a local.
-    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
-        return false;
-    }
-    glass::screen_of_window(h).is_some_and(|s| r.left <= s.area.left && r.top <= s.area.top && r.right >= s.area.right && r.bottom >= s.area.bottom)
-}
-
-/// The full date, as Windows writes it for this user ("Tuesday, December 15, 2026").
-fn long_date() -> String {
-    use windows::Win32::Globalization::{DATE_LONGDATE, GetDateFormatEx};
-    let mut d = [0u16; 128];
-    // SAFETY: writes into a local buffer of the given size.
-    let n = unsafe { GetDateFormatEx(None, DATE_LONGDATE, None, None, Some(&mut d), None) };
-    String::from_utf16_lossy(&d[..(n.max(1) - 1) as usize])
-}
-
-/// Opens Explorer with a program's file selected.
-fn open_location(exe: &str) {
-    crate::log(&format!("action location {exe}"));
-    if !crate::qa() {
-        crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
-    }
-}
-
-/// The files an app opened lately (its jump list's Recent), as (name, path).
-fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
-    use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Shell::Common::IObjectArray;
-    use windows::Win32::UI::Shell::*;
-    let Some(id) = app_id else { return Vec::new() };
-    if crate::qa() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // SAFETY: COM objects created and released here; strings copied before they are freed.
-    unsafe {
-        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
-        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
-            return out;
-        }
-        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
-        let n = arr.GetCount().unwrap_or(0);
-        for i in 0..n {
-            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
-            let text = |k: SIGDN| -> Option<String> {
-                let p = item.GetDisplayName(k).ok()?;
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as _));
-                s
-            };
-            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
-                out.push((name, path));
-            }
-        }
-    }
-    out
-}
-
-/// The work area (the screen less app bars) of the screen a point is on.
-fn work_area_at(x: i32, y: i32) -> RECT {
-    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
-    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    // SAFETY: fills a local struct of the size it is given.
-    unsafe {
-        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
-        let _ = GetMonitorInfoW(m, &mut info);
-    }
-    info.rcWork
-}

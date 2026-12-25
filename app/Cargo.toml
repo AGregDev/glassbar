@@ -1,10 +1,10 @@
 [package]
 name = "glassbar"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
-description = "Glassbar: a fast glass dock that replaces the Windows taskbar"
+description = "Glassbar: a fast glass dock that replaces the Windows taskbar, and Plasma's panel on Linux"
 license = "MIT"
 
 [[bin]]
@@ -78,6 +78,21 @@ features = [
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+libc = "0.2"
+memmap2 = "0.9"
+resvg = { version = "0.50", default-features = false }
+serde = "1"
+swash = "0.2"
+tiny-skia = "0.12"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+xkbcommon-dl = "0.4"
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

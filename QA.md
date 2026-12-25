@@ -24,8 +24,62 @@ A release passes all of these:
    the launcher replaces Windows' Start menu when that opens anyway, the sign-in task, a second
    start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
+5. The `Linux` workflow (`.github/workflows/linux.yml`), which runs on every push. Every job green,
+   and its pictures looked at:
+   - clippy and the tests, on the Ubuntu the AppImage is built on;
+   - `qa/qa.sh`: the checks of `qa\qa.ps1` under the same names, in QA mode, in a KWin without a
+     screen; its R checks use a real pointer and real keys (a preview, a menu, a slider, a drag,
+     a finger);
+   - `qa/desktop.sh`: the setup and the installed program in a real Plasma. The setup run once
+     without a terminal, over a settings file from Windows (I); Plasma's panel hidden and given
+     back after quitting, a kill, crashes and new starts of Plasma's shell (R); the Meta key (K);
+     notifications while the panel is away (N); the edge of the screen and full-screen windows
+     (E); the live glass (L); windows, previews and the panels (W); always shown (S); tray, sound,
+     music (T, M); processor time and memory (F); uninstalling, with Plasma's
+     saved shortcuts as they were (U);
+   - `qa/screens.sh`: the same installed program on two screens, one at 150 %, and one that goes
+     and comes back (Z);
+   - all three on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6, which has no live glass);
+   - `qa/vm.sh`: a virtual computer with Arch, from the sign-in on: the setup run by a service, as
+     a first start would (I), a keyboard and a pointer of its own (K, E), a restart from the power
+     menu (P), Wi-Fi (N), a controller, also while Sofa runs (C), the only screen switched off and
+     on (D), the lock screen and sleep (L), KWin crashing (W), signing out (O), uninstalling (U).
+6. After a release, the `Published` workflow: the published AppImage through `qa/desktop.sh`, and
+   the bundle's contents.
 
 ## Results
+
+### 1.1.0, 2026-12-25
+
+The first version with Linux files.
+
+Windows (nothing of its behaviour was meant to change: only files were split, so that Linux shares
+them):
+
+- Clippy: 0 warnings. `cargo test`: 36 passed (2 ignored).
+- `qa\qa.ps1`: 101 of 101 passed, none skipped. First frame 127 ms, private memory 57 MB, idle CPU
+  0.03 %, 9 threads without the graphics driver's, X1 unchanged.
+- `qa\desktop.ps1` was not run on 1.1.0: it takes the desk over, on the installed build.
+- The README pictures were not made again: the look did not change. `linux.jpg` is new, taken by
+  `qa/desktop.sh`.
+
+Linux, by the `Linux` workflow (clippy: 0 warnings; the tests pass):
+
+| Run | Arch, Plasma 6.8.4 | Ubuntu 26.04, Plasma 6.6.7 |
+| --- | --- | --- |
+| `qa/qa.sh` | 116 of 116 | 116 of 116 |
+| `qa/desktop.sh` | 77 of 77 | 77 of 77 |
+| `qa/screens.sh` | 20 of 20 | 20 of 20 |
+| `qa/vm.sh`, a virtual computer | @VM@ | |
+
+- Hidden, the installed dock took no processor time in 10 s and 20 MB of private memory; the QA
+  run 27 MB, idle CPU 0.00 %.
+- What the runs found on the way, all fixed: a setup run by a service took the dock down with it; on
+  Plasma 6.6 the Meta key and Meta with a number stayed Plasma's; at 150 % the pointer did not
+  reach the strip that brings the dock; joining an open Wi-Fi network asked for a password.
+- Not covered, because no test machine has it: a real graphics card and HDR, a 175 Hz ultrawide, a
+  real controller and Bluetooth (a made-up DualSense was used), a real monitor's brightness, and a
+  real sleep (the virtual computer only says that it sleeps).
 
 ### 1.0.2, 2026-12-23
 

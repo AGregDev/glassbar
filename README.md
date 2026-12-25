@@ -4,18 +4,19 @@
 
 # Glassbar
 
-**A floating glass dock that replaces the Windows 11 taskbar.**<br>
+**A floating glass dock that replaces the Windows 11 taskbar, and Plasma's panel on Linux.**<br>
 Everything the taskbar does, a Windows key that opens search the moment you press it,<br>
 and glass that shows what is really behind it. No widgets, no system monitors, no phone link.
 
 [![Release](https://img.shields.io/github/v/release/AGregDev/glassbar?style=flat-square&color=f0a24b&labelColor=1c1a18)](https://github.com/AGregDev/glassbar/releases/latest)
 [![Windows 11](https://img.shields.io/badge/Windows-11-efe9de?style=flat-square&labelColor=1c1a18)](#install)
-[![QA](https://img.shields.io/badge/QA-78%2F78-efe9de?style=flat-square&labelColor=1c1a18)](QA.md)
+[![Linux: Plasma 6](https://img.shields.io/badge/Linux-Plasma%206-efe9de?style=flat-square&labelColor=1c1a18)](#linux)
+[![QA](https://img.shields.io/badge/QA-101%2F101-efe9de?style=flat-square&labelColor=1c1a18)](QA.md)
 [![Hidden](https://img.shields.io/badge/hidden-0%25%20CPU-efe9de?style=flat-square&labelColor=1c1a18)](#small-and-quiet)
 [![Works with Sofa](https://img.shields.io/badge/works%20with-Sofa-efe9de?style=flat-square&labelColor=1c1a18)](https://github.com/AGregDev/sofa)
 [![License: MIT](https://img.shields.io/badge/license-MIT-efe9de?style=flat-square&labelColor=1c1a18)](LICENSE)
 
-[**Download**](https://github.com/AGregDev/glassbar/releases/latest) · [Install](#install) · [What it does](#what-it-does) · [Controller](#controller) · [Build from source](#build-and-test)
+[**Download**](https://github.com/AGregDev/glassbar/releases/latest) · [Install](#install) · [Linux](#linux) · [What it does](#what-it-does) · [Controller](#controller) · [Build from source](#build-and-test)
 
 <br>
 
@@ -129,10 +130,60 @@ uninstalling. The setup isn't signed, so SmartScreen may ask once.
 Each release also has `Glassbar-<version>-with-Sofa-<version>.zip`: both setups in one download,
 for a PC that is both a desk and a couch.
 
+## Linux
+
+<img src="docs/screenshots/linux.jpg" width="100%" alt="Glassbar in KDE Plasma on Linux: the dock with a window's preview">
+
+The same dock runs in KDE Plasma 6 (6.4 or later) on Wayland, as CachyOS, Arch and other
+distributions install it. Everything above works there, with Meta for the Windows key; what
+does not is listed [below](#what-differs-on-linux).
+
+Download `Glassbar-Setup-<version>-x86_64.AppImage` from
+[Releases](https://github.com/AGregDev/glassbar/releases/latest), make it executable (its
+Properties in the file manager, or `chmod +x`) and run it once. It asks nothing and needs no
+root: it puts the program in `~/.local/bin/glassbar`, adds it to the menu and to the start at
+sign-in, and starts it. A newer setup updates it. Where an AppImage does not start because there
+is no FUSE, add `--appimage-extract-and-run`.
+
+**Coming from Windows.** The settings are the same file: put `%APPDATA%\glassbar\glassbar.json`
+at `~/.config/glassbar/glassbar.json` before the first start. The switches and the search engine
+count at once. A pin becomes the Linux app of the same name (File Explorer becomes your file
+manager); one that is not installed waits in the file until it is.
+
+**Plasma gets everything back.** While Glassbar runs, Plasma's panel at the bottom (and any panel
+that lists windows) is out of sight, and Meta, Meta+S and Meta+1…9 come to the dock; a bar along
+the top stays. Notifications are still Plasma's own, in their usual corner. The panel and the keys
+return when you quit or uninstall, and also if Glassbar is killed: the guard watches for that here
+too. `glassbar --restore` does it by hand.
+
+**Uninstall** from the entry's right-click menu in Plasma's launcher, or with
+`glassbar --uninstall`. Your settings stay in `~/.config/glassbar`.
+
+Each release also has `Glassbar-<version>-with-Sofa-<version>-linux.tar.gz` with both AppImages.
+
+### What differs on Linux
+
+- The live picture behind the glass needs Plasma 6.7. Before that the dock's glass is made from
+  the wallpaper, and the panels have KWin's blur.
+- Window previews are pictures, taken again every second, not live video.
+- The dock is in screenshots and recordings. KWin leaves it out only of the pictures Glassbar
+  takes itself.
+- No Run as administrator. A right click on the launcher button opens the dock's own menu: there
+  is no quick link menu to open.
+- The calendar has no button for past notifications. Plasma does not let another program open
+  its list.
+- Programs get the left and right clicks on their tray icons, not the middle one or the wheel.
+- Per-app volume and outputs need `pactl` (`libpulse`, there with every PipeWire desktop).
+- From Plasma 6.6 on KWin can use a controller as a mouse and keyboard. While Glassbar holds the
+  controller, it does not.
+- GNOME is not supported: it has no layer shell, which a dock is made with. X11 sessions are not
+  either. Hyprland, Sway and others were not tried, and give no list of windows that Glassbar
+  reads.
+
 ## Not in this version yet
 
-- Badges and progress bars on buttons. Apps send these to Explorer's taskbar, which Glassbar
-  can't read.
+- Badges and progress bars on buttons. Apps send these to Explorer's taskbar (or Plasma's), which
+  Glassbar doesn't read.
 - Apps' own jump-list tasks. Only recent files are shown.
 - Dropping files on a button to open them with that app.
 
@@ -153,8 +204,24 @@ It opens made-up program windows and works through the dock, previews, menus, tr
 sound, power, the controller and settings. It also measures start-up time, memory and idle CPU.
 [QA.md](QA.md) has the results.
 
+On Linux a build needs nothing but Rust. The same checks run in a KWin without a screen, then the
+installed program in a real Plasma, and in a virtual computer from the sign-in on:
+
+```bash
+cargo build --release && cargo build --release --example poke
+packaging/linux/build-appimage.sh target/release/glassbar
+qa/qa.sh target/release/glassbar target/release/examples/poke
+qa/desktop.sh dist/Glassbar-Setup-*.AppImage target/release/examples/poke
+qa/screens.sh dist/Glassbar-Setup-*.AppImage target/release/examples/poke
+qa/vm.sh dist/Glassbar-Setup-*.AppImage
+```
+
+All of that runs on every push (`.github/workflows/linux.yml`), and none of it touches the desktop
+it is started from.
+
 The README pictures come from that same QA run, over a backdrop drawn by `qa\media.ps1` and with
-only Windows' built-in apps listed, so they show nothing of the PC they were made on.
+only Windows' built-in apps listed, so they show nothing of the PC they were made on. The Linux
+one is from the run in Plasma on GitHub.
 
 ## License
 
