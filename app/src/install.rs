@@ -51,13 +51,13 @@ fn stop_others(gone: impl Fn() -> bool) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
     // SAFETY: a lookup and a message to Glassbar's own main window.
     unsafe {
-        if let Ok(h) = FindWindowW(crate::MAIN_CLASS, None)
+        if let Ok(h) = FindWindowW(crate::winapp::MAIN_CLASS, None)
             && !h.is_invalid()
         {
             let _ = PostMessageW(Some(h), WM_CLOSE, Default::default(), Default::default());
             for _ in 0..30 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                if FindWindowW(crate::MAIN_CLASS, None).is_err() {
+                if FindWindowW(crate::winapp::MAIN_CLASS, None).is_err() {
                     break;
                 }
             }

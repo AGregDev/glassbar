@@ -1,0 +1,101 @@
+# The Linux build: clippy, tests, the AppImage, and the QA runs in a KWin of their own. Built on
+# Ubuntu 20.04 (glibc 2.31), so the AppImage runs on any distribution that has Plasma 6.
+name: Linux
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 30
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git build-essential file fontconfig fonts-dejavu-core libxkbcommon0 procps
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: linux-${{ hashFiles('Cargo.lock') }}
+          restore-keys: linux-
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test
+      - name: Build
+        run: cargo build --release && cargo build --release --example poke
+      - name: AppImage
+        run: |
+          bash packaging/linux/build-appimage.sh target/release/glassbar dist
+          cp target/release/glassbar target/release/examples/poke dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: glassbar-linux
+          path: dist/
+
+  plasma:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: arch, image: "archlinux:latest" }
+          - { name: ubuntu, image: "ubuntu:26.04" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: glassbar-linux
+          path: dist
+      - name: Devices KWin draws with
+        run: |
+          for m in udmabuf vgem uinput fuse; do sudo modprobe $m || echo "no $m"; done
+          chmod +x dist/*
+      - name: QA in Plasma
+        run: docker run --rm --privileged -v /dev:/dev -v "$PWD:/w" ${{ matrix.image }} bash /w/qa/container.sh "qa.sh dist/glassbar dist/poke" "desktop.sh dist/Glassbar-Setup-*.AppImage dist/poke" "screens.sh dist/Glassbar-Setup-*.AppImage dist/poke"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-${{ matrix.name }}
+          path: shots/
+
+  computer:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: glassbar-linux
+          path: dist
+      - name: A virtual computer
+        run: |
+          sudo chmod 666 /dev/kvm
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils socat jq
+      - name: Checks in it
+        run: bash qa/vm.sh dist/Glassbar-Setup-*.AppImage
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vm-linux
+          path: shots/

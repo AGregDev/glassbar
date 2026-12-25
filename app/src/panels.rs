@@ -4,6 +4,7 @@
 //! date, the month).
 
 use crate::draw::{Align, Color, Fit, Rect};
+use crate::os;
 use crate::status::Net;
 use crate::ui::{App, PopupSpot, slider, tile};
 use crate::view::{DIM, FAINT, HOVER, LINE, TEXT, centered, draw_filled, draw_icon};
@@ -409,11 +410,11 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
 
 // ---------- The dock page ----------
 
-const DOCK_SWITCHES: [(u8, &str); 4] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::OVER_FULL_SCREEN, "Show over full-screen windows"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, "Start with Windows")];
+const DOCK_SWITCHES: [(u8, &str); 4] = [(crate::ui::setting::ALWAYS_SHOW, "Always show the dock"), (crate::ui::setting::OVER_FULL_SCREEN, "Show over full-screen windows"), (crate::ui::setting::ALL_DISPLAYS, "Show on all displays"), (crate::ui::setting::AUTOSTART, os::AUTOSTART)];
 const ENGINES: [&str; 4] = ["Bing", "Google", "DuckDuckGo", "Off"];
 
 pub fn dock_size(s: f32) -> (f32, f32) {
-    let h = 8.0 + HEAD_H + DOCK_SWITCHES.len() as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + LINK_H;
+    let h = 8.0 + HEAD_H + DOCK_SWITCHES.len() as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + if os::TASKBAR_LINK.is_some() { LINK_H } else { 0.0 };
     (CONTROL_W * s, h * s)
 }
 
@@ -462,7 +463,9 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
         y += OUT_H * s;
     }
     y += 8.0 * s;
-    draw_link(app, "Windows taskbar settings", tile::MORE_TASKBAR, y, w, s, hits);
+    if let Some(link) = os::TASKBAR_LINK {
+        draw_link(app, link, tile::MORE_TASKBAR, y, w, s, hits);
+    }
 }
 
 // ---------- Power ----------
@@ -521,7 +524,7 @@ const CAL_W: f32 = 324.0;
 const CELL: f32 = 40.0;
 
 pub fn calendar_size(s: f32) -> (f32, f32) {
-    (CAL_W * s, (GRID_TOP + 6.0 * CELL + 12.0 + 48.0) * s)
+    (CAL_W * s, (GRID_TOP + 6.0 * CELL + 12.0 + if os::NOTIFICATIONS { LINK_H } else { 0.0 }) * s)
 }
 
 const GRID_TOP: f32 = 124.0;
@@ -531,9 +534,7 @@ pub fn today() -> (i32, u32, u32) {
     if crate::qa() {
         return (2026, 12, 15);
     }
-    // SAFETY: a plain read of the local time.
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    (i32::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay))
+    os::today()
 }
 
 /// The month `offset` months from (year, month).
@@ -560,34 +561,13 @@ pub fn weekday(y: i32, m: u32, d: u32) -> u32 {
 
 /// The first day of the week for this user, 0 for Sunday … 6 for Saturday.
 fn first_weekday() -> u32 {
-    use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
-    if crate::qa() {
-        return 0;
-    }
-    let mut b = [0u16; 4];
-    // SAFETY: writes into a local buffer of the given size; null means the user's locale.
-    let n = unsafe { GetLocaleInfoEx(None, LOCALE_IFIRSTDAYOFWEEK, Some(&mut b)) };
-    // Windows counts from Monday (0) to Sunday (6).
-    let w = if n > 1 { u32::from(b[0].saturating_sub(u16::from(b'0'))) } else { 6 };
-    (w + 1) % 7
-}
-
-/// A date in this user's words, with a format such as "MMMM yyyy" or "ddd".
-fn date_text(y: i32, m: u32, d: u32, format: &str) -> String {
-    use windows::Win32::Foundation::SYSTEMTIME;
-    use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx};
-    let st = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, wDayOfWeek: weekday(y, m, d) as u16, ..Default::default() };
-    let f = windows::core::HSTRING::from(format);
-    let mut b = [0u16; 128];
-    // SAFETY: writes into a local buffer of the given size.
-    let n = unsafe { GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), Some(&st), &f, Some(&mut b), None) };
-    String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize])
+    if crate::qa() { 0 } else { os::first_weekday() }
 }
 
 pub fn month_title(offset: i32) -> String {
     let (y, m, _) = today();
     let (y, m) = add_months(y, m, offset);
-    date_text(y, m, 1, "MMMM yyyy")
+    os::date_text(y, m, 1, "MMMM yyyy")
 }
 
 pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
@@ -595,7 +575,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     let p = 20.0 * s;
     let (ty, tm, td) = today();
     // Today's whole date (the dock shows the time); from another month, a click comes back.
-    let long = date_text(ty, tm, td, "dddd, MMMM d, yyyy");
+    let long = os::date_text(ty, tm, td, "dddd, MMMM d, yyyy");
     let today_r = Rect::new(p - 6.0 * s, 14.0 * s, w - 2.0 * p + 12.0 * s, 32.0 * s);
     if month != 0 && hover == Some(PopupSpot::Tile(tile::TODAY)) {
         app.gfx.fill(today_r, HOVER, 8.0 * s);
@@ -605,7 +585,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     app.gfx.fill(Rect::new(0.0, 60.0 * s, w, 1.0), LINE, 0.0);
     // The month, with previous and next.
     let (y, m) = add_months(ty, tm, month);
-    app.gfx.text(&date_text(y, m, 1, "MMMM yyyy"), p, 78.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
+    app.gfx.text(&os::date_text(y, m, 1, "MMMM yyyy"), p, 78.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 500, TEXT, Align::Left, 1, 0.0);
     for (n, (d, name)) in [(-1, "chevronLeft"), (1, "chevronRight")].into_iter().enumerate() {
         let b = Rect::new(w - p - 64.0 * s + n as f32 * 34.0 * s, 72.0 * s, 30.0 * s, 30.0 * s);
         if hover == Some(PopupSpot::Month(d)) {
@@ -621,7 +601,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     // A known week: 4 January 2026 was a Sunday.
     for c in 0..7u32 {
         let wd = (first + c) % 7;
-        let name: String = date_text(2026, 1, 4 + wd, "ddd").chars().take(2).collect();
+        let name: String = os::date_text(2026, 1, 4 + wd, "ddd").chars().take(2).collect();
         app.gfx.text(&name, gx + c as f32 * cw, 106.0 * s, cw, 12.0 * s, 500, FAINT, Align::Center, 1, 0.0);
     }
     let lead = (weekday(y, m, 1) + 7 - first) % 7;
@@ -653,7 +633,9 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
         app.gfx.text(&d.to_string(), r.x, r.y + (r.h - 18.0 * s) / 2.0, r.w, 13.0 * s, if is_today { 600 } else { 400 }, c, Align::Center, 1, 0.0);
     }
     // Windows' notifications, one click away, a link like the other panels' footers.
-    draw_link(app, "Notifications", tile::NOTIFICATIONS, h - 48.0 * s, w, s, hits);
+    if os::NOTIFICATIONS {
+        draw_link(app, "Notifications", tile::NOTIFICATIONS, h - 48.0 * s, w, s, hits);
+    }
 }
 
 #[cfg(test)]

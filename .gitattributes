@@ -1,0 +1,4 @@
+# Shell scripts run on Linux: never with Windows line ends.
+*.sh text eol=lf
+*.desktop text eol=lf
+*.py text eol=lf
