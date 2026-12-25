@@ -209,24 +209,25 @@ kill $FILM
 # ---------------------------------------------------------------- the glass
 # A window of one colour behind the dock: the glass takes it on, live.
 glass() { # name
-  p move 700 $((H - 1)); until_true 3 dock_shown
+  p move "$VX" $((H - 1)); until_true 3 dock_shown || UP=no
   shot "$1" 1300
-  p move 700 500
+  p move "$VX" 500
   until_true 4 '! dock_shown'
 }
+UP=yes
 state
-p move 700 $((H - 1)); until_true 3 dock_shown; pause 500; state
-read -r VX VY <<< "$(place 'Item(0)')"
+read -r VX VY <<< "$(place Launcher)"
 glass glass-before
 "$EXE" --standin Colour --maximized > /dev/null 2>&1 &
 COLOUR=$!
 until_true 5 'windows; kt ".[] | select(.title == \"Colour\" and .active)"'
 glass glass-colour
-G1=$(colour glass-before $((VX - 24)) $((VY + 20)) 48 4); G2=$(colour glass-colour $((VX - 24)) $((VY + 20)) 48 4); BACK=$(colour glass-colour 200 400 48 48)
+# (Of the dock, the glass under the launcher button.)
+G1=$(colour glass-before $((VX - 16)) $((VY + 24)) 32 4); G2=$(colour glass-colour $((VX - 16)) $((VY + 24)) 32 4); BACK=$(colour glass-colour 200 400 48 48)
 if grep -q 'live glass needs' "$LOG"; then
   skip 'L1 the glass takes on the colour of what is behind it' 'KWin leaves no window out of its pictures before Plasma 6.7'
 else
-  c 'L1 the glass takes on the colour of what is behind it' '[ -n "$G1" ] && [ "$G1" != "$G2" ]' "before $G1, over the window $G2, the window $BACK"
+  c 'L1 the glass takes on the colour of what is behind it' '[ $UP = yes ] && [ -n "$G1" ] && [ "$G1" != "$G2" ] && [ "$G2" != "$BACK" ]' "before $G1, over the window $G2, the window $BACK"
 fi
 kill $COLOUR
 pause 500
