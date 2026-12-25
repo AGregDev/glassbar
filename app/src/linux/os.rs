@@ -154,10 +154,19 @@ fn layer() -> Layer {
 /// (KWin keeps the strip above other windows by itself.)
 pub fn raise(_: Win) {}
 
+/// The strip's top and height in pixels, above the screen's bottom: two logical pixels. The
+/// pointer goes no lower than one logical pixel from the edge, which at 150 % is above the last
+/// whole one.
+fn strip_rows(bottom: i32, scale: f32) -> (i32, i32) {
+    let h = (2.0 * scale).ceil().max(2.0) as i32;
+    (bottom - h, h)
+}
+
 /// Puts the strip that brings a dock out along the bottom edge (`y`: its top), there to be
 /// reached or not.
 pub fn place_edge(e: Win, x: i32, y: i32, w: i32, armed: bool) {
-    PLACED.with_borrow_mut(|p| p.insert(e, Place { x, y, w, h: 2, blank: true, scope: "dock", ..Default::default() }));
+    let (y, h) = strip_rows(y + 2, wl::scale_at(x));
+    PLACED.with_borrow_mut(|p| p.insert(e, Place { x, y, w, h, blank: true, scope: "dock", ..Default::default() }));
     if armed {
         show_edge(e);
     } else if COVERED.get().is_some_and(|c| glass::screens().iter().any(|s| s.handle == c && x >= s.area.left && x < s.area.right)) {
@@ -457,6 +466,17 @@ pub fn date_text(y: i32, m: u32, d: u32, format: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_reaches_the_strip_at_every_scale() {
+        for (bottom, scale) in [(900, 1.0f32), (900, 1.5), (1440, 1.25), (1440, 1.1), (2160, 1.75), (2160, 2.0)] {
+            let (top, _) = strip_rows(bottom, scale);
+            let k = f64::from(scale);
+            // Its place in logical pixels, moved by KWin to a whole pixel of the screen.
+            let top = ((f64::from(top) / k).round() * k).round() / k;
+            assert!(top <= f64::from(bottom) / k - 1.0, "{scale}: {top}");
+        }
+    }
 
     #[test]
     fn addresses_name_files_and_back() {
