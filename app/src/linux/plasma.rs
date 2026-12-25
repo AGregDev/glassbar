@@ -14,6 +14,8 @@
 //!
 //! The keys: the shortcut service, a part of KWin, is told that Plasma's two uses of them are
 //! not there at the moment, and ours are. The shortcuts saved in System Settings do not change.
+//! Up to Plasma 6.6 a key belongs to a use that is not there too: there Plasma's two have no key
+//! meanwhile, and get back the ones they had.
 //!
 //! What was there is written to `plasma.json` in Glassbar's data folder before anything changes.
 //! Giving back (`restore`) undoes it and removes the file: on quitting, from `--restore` and
@@ -192,7 +194,7 @@ const NOWHERE: i64 = 77;
 #[derive(Debug, Default, PartialEq)]
 struct Taken {
     panels: Vec<(i64, i64)>,
-    keys: Vec<usize>,
+    keys: Vec<(usize, Vec<Keys>)>,
     notices: Option<(Option<String>, String)>,
 }
 
@@ -202,7 +204,7 @@ impl Taken {
         let list = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         Some(Taken {
             panels: list("panels").iter().filter_map(|p| Some((p[0].as_i64()?, p[1].as_i64()?))).collect(),
-            keys: list("keys").iter().filter_map(|k| Some(k.as_u64()? as usize)).filter(|k| *k <= 9).collect(),
+            keys: list("keys").iter().filter_map(|k| Some((k[0].as_u64()? as usize, serde_json::from_value(k[1].clone()).ok()?))).filter(|k| k.0 <= 9).collect(),
             notices: v["notices"][1].as_str().map(|ours| (v["notices"][0].as_str().map(str::to_owned), ours.to_owned())),
         })
     }
@@ -287,10 +289,12 @@ fn take(data: &Path) {
             taken.panels.push((p.id, p.home));
         }
     }
-    let keys: Vec<(usize, Vec<Keys>)> = (0..=9).map(|n| (n, keys_of(&plasmas(n)))).filter(|(_, k)| !k.is_empty()).collect();
-    for (n, _) in &keys {
-        if !taken.keys.contains(n) {
-            taken.keys.push(*n);
+    for n in 0..=9 {
+        let now = keys_of(&plasmas(n));
+        // (None now: the person set none, or we have them, and the file says which.)
+        if !now.is_empty() {
+            taken.keys.retain(|k| k.0 != n);
+            taken.keys.push((n, now));
         }
     }
     let corner = corner(&all).filter(|_| desktop::kde_setting(NOTICES.0, NOTICES.1, NOTICES.2).is_none_or(|at| at == BY_THE_ICON));
@@ -305,10 +309,8 @@ fn take(data: &Path) {
         let r = show_notices_at(Some(c));
         crate::log(&format!("notifications come up at {c}{}", r.err().map_or(String::new(), |e| format!(": {e}"))));
     }
-    for (n, k) in &keys {
-        let (theirs, mine) = (plasmas(*n), ours(*n));
-        let r = accel("setInactive", &(&theirs[..],)).and_then(|_| accel("doRegister", &(&mine[..],))).and_then(|_| accel("setShortcutKeys", &(&mine[..], k, PRESENT | AS_GIVEN)));
-        if let Err(e) = r {
+    for (n, k) in &taken.keys {
+        if let Err(e) = take_key(*n, k) {
             crate::log(&format!("key {n}: {e}"));
         }
     }
@@ -317,7 +319,7 @@ fn take(data: &Path) {
     if free && let Err(e) = accel("doRegister", &(&SEARCH[..],)).and_then(|_| accel("setShortcutKeys", &(&SEARCH[..], &[search][..], PRESENT | AS_GIVEN))) {
         crate::log(&format!("Meta+S: {e}"));
     }
-    crate::log(&format!("{} of Plasma's shortcuts are ours{}", keys.len(), if free { ", and Meta+S" } else { "" }));
+    crate::log(&format!("{} of Plasma's shortcuts are ours{}", taken.keys.len(), if free { ", and Meta+S" } else { "" }));
     if replaced.is_empty() {
         return;
     }
@@ -424,22 +426,22 @@ fn settings_with_panels(old: &str, panels: &[(i64, i64)]) -> String {
 pub fn restore(data: &Path) -> bool {
     let Ok(_busy) = BUSY.lock() else { return false };
     let Some(taken) = Taken::read(data) else { return true };
-    for n in &taken.keys {
-        let (theirs, mine) = (plasmas(*n), ours(*n));
-        let none: &[Keys] = &[];
-        let r = accel("setInactive", &(&mine[..],)).and_then(|_| accel("unregister", &(mine[0].as_str(), mine[1].as_str()))).and_then(|_| accel("setShortcutKeys", &(&theirs[..], none, PRESENT)));
-        if let Err(e) = r {
+    let mut done = true;
+    for (n, k) in &taken.keys {
+        if let Err(e) = give_key(*n, k) {
             crate::log(&format!("key {n}: {e}"));
+            // (KWin is gone. Where only this file knows the key, it stays for the next start.)
+            done &= !blanked(*n);
         }
     }
     let _ = accel("setInactive", &(&SEARCH[..],)).and_then(|_| accel("unregister", &(SEARCH[0], SEARCH[1])));
-    let mut done = true;
     if !taken.panels.is_empty()
         && let Err(e) = script(&back(&taken.panels))
     {
         crate::log(&format!("panels: {e}"));
-        done = !bus::has(SHELL);
-        if done && let Err(e) = back_in_its_settings(&taken.panels) {
+        let ended = !bus::has(SHELL);
+        done &= ended;
+        if ended && let Err(e) = back_in_its_settings(&taken.panels) {
             crate::log(&format!("Plasma's settings: {e}"));
         }
     }
@@ -491,6 +493,41 @@ fn ours(n: usize) -> [String; 4] {
 const SEARCH: [&str; 4] = ["glassbar", "search", "Glassbar", "Open the launcher to search"];
 /// As Qt numbers it.
 const META_S: i32 = 0x1000_0000 | 0x53;
+
+/// Makes a key of Plasma's ours.
+fn take_key(n: usize, keys: &[Keys]) -> Result<(), String> {
+    let (theirs, mine) = (plasmas(n), ours(n));
+    let none: &[Keys] = &[];
+    accel("setInactive", &(&theirs[..],))?;
+    accel("doRegister", &(&mine[..],))?;
+    accel("setShortcutKeys", &(&mine[..], keys, PRESENT | AS_GIVEN))?;
+    if keys_of(&mine).len() < keys.len() {
+        // (Plasma 6.6: still Plasma's.)
+        accel("setShortcutKeys", &(&theirs[..], none, AS_GIVEN))?;
+        accel("setShortcutKeys", &(&mine[..], keys, PRESENT | AS_GIVEN))?;
+    }
+    Ok(())
+}
+
+/// Gives it back: with what is saved for it, or with `keys` where Plasma's use of it was left
+/// without any.
+fn give_key(n: usize, keys: &[Keys]) -> Result<(), String> {
+    let (theirs, mine) = (plasmas(n), ours(n));
+    let none: &[Keys] = &[];
+    accel("setInactive", &(&mine[..],))?;
+    accel("unregister", &(mine[0].as_str(), mine[1].as_str()))?;
+    accel("setShortcutKeys", &(&theirs[..], none, PRESENT))?;
+    if keys_of(&theirs).is_empty() {
+        accel("setShortcutKeys", &(&theirs[..], keys, PRESENT | AS_GIVEN))?;
+    }
+    Ok(())
+}
+
+/// Whether the saved shortcuts have no key for Plasma's use of this one (`take_key`).
+fn blanked(n: usize) -> bool {
+    let file = std::fs::read_to_string(desktop::config_home().join("kglobalshortcutsrc")).unwrap_or_default();
+    desktop::ini_value(&file, "[plasmashell]", &plasmas(n)[1]).is_some_and(|v| v.starts_with("none,") || v.starts_with(','))
+}
 
 /// The keys an action has now.
 fn keys_of(action: &[String; 4]) -> Vec<Keys> {
@@ -691,7 +728,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("glassbar-plasma-{}", std::process::id()));
         assert_eq!(Taken::read(&dir), None);
         for notices in [None, Some((None, "BottomRight".to_owned())), Some((Some("CloseToWidget".to_owned()), "TopRight".to_owned()))] {
-            let t = Taken { panels: vec![(2, 0), (6, 1)], keys: vec![0, 1, 9], notices };
+            let t = Taken { panels: vec![(2, 0), (6, 1)], keys: vec![(0, vec![(vec![0x1000_0022, 0, 0, 0],), (vec![0x0900_0030, 0, 0, 0],)]), (9, vec![])], notices };
             t.write(&dir).expect("written");
             assert_eq!(Taken::read(&dir), Some(t));
         }

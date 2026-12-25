@@ -70,9 +70,18 @@ pub fn exe(pid: u32) -> String {
     real
 }
 
-/// The process of a program with this name, when one runs.
+/// The process of a program with this name, when one runs. (One that runs out of its AppImage is
+/// called "AppRun": its file has the name.)
 pub fn running(name: &str) -> Option<u32> {
-    pids().into_iter().find(|&p| comm(p).eq_ignore_ascii_case(name) && alive(p))
+    pids().into_iter().find(|&p| (comm(p).eq_ignore_ascii_case(name) || is_program(p, name)) && alive(p))
+}
+
+/// Whether the file a process runs has this name.
+pub fn is_program(pid: u32, name: &str) -> bool {
+    let file = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    let file = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    // (An update replaces a running program's file.)
+    file.strip_suffix(" (deleted)").unwrap_or(&file).eq_ignore_ascii_case(name)
 }
 
 /// Something to wait for (`wake::wait`): it wakes when the process ends.

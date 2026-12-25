@@ -52,11 +52,11 @@ The same promises, in KDE Plasma 6 (6.4 or later) on Wayland: Meta for the Windo
 panel for the taskbar, its tray, its System Settings, Spectacle and System Monitor for Windows'
 own. What is different:
 
-- **Plasma keeps what is Plasma's.** The panel along the bottom (and any that lists windows) is
-  out of sight and Meta, Meta+S and Meta+1…9 are the dock's while it runs; a bar along the top
-  stays.
-  Notifications are Plasma's own, in their corner. The panel, the keys and the notifications'
-  place come back on quitting, on uninstall, and if Glassbar is killed or keeps crashing.
+- **Plasma keeps what is Plasma's.** While Glassbar runs, the panel along the bottom (and any that
+  lists windows) is out of sight, and Meta, Meta+S and Meta+1…9 are the dock's; a bar along the
+  top stays. Notifications are Plasma's own, in their corner. The panel, the keys and the
+  notifications' place come back on quitting, on uninstall, and if Glassbar is killed or keeps
+  crashing.
 - **Installed by one file, for one person.** The AppImage asks nothing and needs no root. It
   installs itself, starts at sign-in, and reads the settings file of the Windows version.
 - **The live glass needs Plasma 6.7**, the first that can leave the dock out of the picture it

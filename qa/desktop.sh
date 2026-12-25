@@ -38,6 +38,9 @@ saved_panels() { awk '/^\[/ {panel = $0 ~ /^\[Containments\]\[[0-9]+\]$/; text =
 # Where the settings say Plasma's notifications come up (nothing: as Plasma comes).
 notice_place() { sed -n 's/^PopupPosition=//p' "$HOME/.config/plasmanotifyrc" 2> /dev/null; }
 
+# Plasma's shortcuts for its launcher and its tasks, as they are saved.
+plasmas_keys() { awk '/^\[/ {on = $0 == "[plasmashell]"} on && /^activate (application|task)/' "$HOME/.config/kglobalshortcutsrc" | sort; }
+
 guarded() { pgrep -f -- "--guard $(app_pid)" > /dev/null; }
 
 # The mean colour of a part of a picture, as "r g b".
@@ -60,6 +63,8 @@ c 'A1 Plasma stands, with its own panel' 'panel_back' "panels on screens $(panel
 notify-send 'Before' 'With the panel of Plasma' 2>> "$OUT/stderr.txt"
 c 'A2 and shows notifications' 'until_true 5 notice' '=k "map(select(.notice)) | tojson"'
 shot plasma-notification 500
+
+KEYS=$(plasmas_keys)
 
 # ---------------------------------------------------------------- installing
 # The settings of a Glassbar on Windows, put there before the first start.
@@ -353,6 +358,7 @@ c 'U3 the settings stay, for another time' '[ "$(saved .settings.webSearch)" = "
 pause 800
 p keys meta
 c "U4 the Meta key opens Plasma's launcher" 'until_true 5 "windows; kt \".[] | select(.popup)\""'
+c "U5 and the saved shortcuts are Plasma's, as they were" '[ -n "$KEYS" ] && until_true 5 "[ \"\$(plasmas_keys)\" = \"\$KEYS\" ]"' '=plasmas_keys | head -2 | tr "\n" ";"'
 shot uninstalled 600
 c 'X1 no fault was reported' '[ ! -s "$OUT/stderr.txt" ]' "$(head -c 300 "$OUT/stderr.txt" | tr '\n' ' ')"
 finish "Desktop run in Plasma $(plasmashell --version 2> /dev/null | grep -o '[0-9.]*$')"

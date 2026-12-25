@@ -264,10 +264,10 @@ move 960 $((H - 1)); sleep 1
 key meta_l; sleep 1
 c 'L2 nothing of Glassbar comes up over it' '! launcher_open && ! jt ".docks[0].shown"'
 shot locked 0.5
-key esc; sleep 1
-type_text $PASSWORD; key ret
+type_text $PASSWORD; shot password 0.3; key ret
 c 'L3 after it, all is as before' 'until_true 10 "! locked" && sleep 1 && key meta_l && until_true 5 launcher_open'
 key esc
+g 'sudo loginctl unlock-sessions' # (So that what follows does not hang on it.)
 # (This computer only says that it sleeps: its screen would not wake.)
 g 'sudo mkdir -p /etc/systemd/system/systemd-suspend.service.d && printf "[Service]\nExecStart=\nExecStart=/usr/bin/touch /run/slept\n" | sudo tee /etc/systemd/system/systemd-suspend.service.d/qa.conf > /dev/null; sudo systemctl daemon-reload'
 power 2

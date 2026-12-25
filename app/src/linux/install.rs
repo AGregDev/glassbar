@@ -74,7 +74,7 @@ fn stop_others() -> bool {
     if gone(40) {
         return true;
     }
-    if let Some(pid) = app::running_pid().filter(|p| proc::comm(*p) == "glassbar") {
+    if let Some(pid) = app::running_pid().filter(|p| proc::is_program(*p, "glassbar")) {
         // SAFETY: ends a process of this person's that is Glassbar.
         unsafe {
             libc::kill(pid as i32, libc::SIGKILL);

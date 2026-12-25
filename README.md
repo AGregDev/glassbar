@@ -152,9 +152,9 @@ manager); one that is not installed waits in the file until it is.
 
 **Plasma gets everything back.** While Glassbar runs, Plasma's panel at the bottom (and any panel
 that lists windows) is out of sight, and Meta, Meta+S and Meta+1…9 come to the dock; a bar along
-the top stays. Notifications are still Plasma's own, in their usual corner. The panel and the keys return
-when you quit or uninstall, and also if Glassbar is killed: the guard watches for that here too.
-`glassbar --restore` does it by hand.
+the top stays. Notifications are still Plasma's own, in their usual corner. The panel and the keys
+return when you quit or uninstall, and also if Glassbar is killed: the guard watches for that here
+too. `glassbar --restore` does it by hand.
 
 **Uninstall** from the entry's right-click menu in Plasma's launcher, or with
 `glassbar --uninstall`. Your settings stay in `~/.config/glassbar`.
