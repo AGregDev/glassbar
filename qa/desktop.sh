@@ -192,8 +192,16 @@ p move 960 $((H - 1)); until_true 3 dock_shown
 p keys meta; until_true 3 launcher_open; pause 400
 p keys meta; until_true 3 '! launcher_open'; pause 1500
 p move 965 $((H - 1)); pause 600
-c 'E4 with the pointer resting there while the launcher came and went, the dock is still reached' 'dock_shown'
+c 'E4 with the pointer moved there after the launcher came and went, the dock is still reached' 'dock_shown'
 p move 960 500; until_true 4 '! dock_shown'
+AGAIN=0
+for i in 1 2 3 4 5; do
+  p keys meta; until_true 3 launcher_open; pause 400
+  p keys meta , wait $((i * 30)) , move 960 $((H - 1)); pause 900
+  dock_shown && AGAIN=$((AGAIN + 1))
+  p move 960 500; until_true 4 '! dock_shown'
+done
+c 'E7 a dock on its way down comes back when the pointer reaches the edge' '[ $AGAIN = 5 ]' "$AGAIN of 5"
 "$EXE" --standin Film --fullscreen > /dev/null 2>&1 &
 FILM=$!
 until_true 5 'windows; kt ".[] | select(.title == \"Film\" and .full and .active)"'
@@ -239,6 +247,7 @@ p move $(place 'Launcher') , wait 150 , click left
 c 'W1 a click on the launcher button opens the launcher' 'until_true 3 launcher_open'
 p move 300 300 , wait 100 , click left
 c 'W2 a click elsewhere closes it' 'until_true 3 "! launcher_open"'
+until_true 3 '! dock_shown'
 p move 960 $((H - 1)); until_true 3 dock_shown; pause 400; state
 p move $(place 'Control') , wait 150 , click left
 c 'W3 the control center opens' 'until_true 3 "state; jt \".popup.control != null\""' '=j ".popup | tojson"'

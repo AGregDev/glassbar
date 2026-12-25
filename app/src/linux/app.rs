@@ -88,6 +88,8 @@ thread_local! {
     static PRESSED: Cell<(f64, i32, i32)> = const { Cell::new((-1e9, 0, 0)) };
     /// This press closed a menu or a panel: letting go does nothing more.
     static SWALLOW: Cell<bool> = const { Cell::new(false) };
+    /// The dock with the pointer on it at the very edge of the screen.
+    static AT_EDGE: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Starts a timer, from now (again, if it runs).
@@ -254,6 +256,15 @@ fn timer(app: &mut App, t: Timer) {
         Timer::Slide => {
             if !app.slide_step() {
                 stop_timer(t);
+                // It went down over a pointer that is at the edge, and that may rest there: no
+                // event would come from the strip.
+                if let Some(i) = AT_EDGE.get()
+                    && app.bars.get(i).is_some_and(|b| b.shown <= 0.0 && !b.out)
+                    && app.hides(i)
+                {
+                    AT_EDGE.set(None);
+                    at_edge(app, i);
+                }
             }
         }
         Timer::Anim => {
@@ -354,25 +365,32 @@ fn on(app: &App, win: Win, x: i32, y: i32) -> Option<On> {
     }
 }
 
+/// The pointer is at the edge under a dock that is away.
+fn at_edge(app: &mut App, i: usize) {
+    // Not over a game or anything else full screen (looked at now: the strip may still be up from
+    // before it took the screen).
+    app.check_covered();
+    app.bring_out(i);
+    set_timer(Timer::Autohide, 250.0);
+}
+
 fn event(app: &mut App, e: Event) {
     match e {
         Event::Motion(win, x, y) => match on(app, win, x, y) {
             Some(On::Bar(i, x, y)) => {
                 input::bar_move(app, i, x, y);
                 behind::stir();
+                let screen = &app.bars[i].screen;
+                let low = os::pointer().1 >= screen.area.bottom - os::strip_height(screen.scale);
+                AT_EDGE.set(low.then_some(i));
             }
-            Some(On::Edge(i)) => {
-                // Not over a game or anything else full screen (looked at now: the strip may
-                // still be up from before it took the screen).
-                app.check_covered();
-                app.bring_out(i);
-                set_timer(Timer::Autohide, 250.0);
-            }
+            Some(On::Edge(i)) => at_edge(app, i),
             Some(On::Launcher(x, y)) => input::launcher_move(app, x, y),
             Some(On::Popup(x, y)) => input::popup_move(app, x, y),
             None => {}
         },
         Event::Leave(win) => {
+            AT_EDGE.set(None);
             if let Some(i) = os::index(win, os::bar(0)).filter(|i| *i < app.bars.len()) {
                 input::bar_leave(app, i);
             }

@@ -158,8 +158,12 @@ pub fn raise(_: Win) {}
 /// pointer goes no lower than one logical pixel from the edge, which at 150 % is above the last
 /// whole one.
 fn strip_rows(bottom: i32, scale: f32) -> (i32, i32) {
-    let h = (2.0 * scale).ceil().max(2.0) as i32;
+    let h = strip_height(scale);
     (bottom - h, h)
+}
+
+pub fn strip_height(scale: f32) -> i32 {
+    (2.0 * scale).ceil().max(2.0) as i32
 }
 
 /// Puts the strip that brings a dock out along the bottom edge (`y`: its top), there to be

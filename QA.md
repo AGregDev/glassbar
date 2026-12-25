@@ -68,7 +68,7 @@ Linux, by the `Linux` workflow (clippy: 0 warnings; the tests pass):
 | Run | Arch, Plasma 6.8.4 | Ubuntu 26.04, Plasma 6.6.7 |
 | --- | --- | --- |
 | `qa/qa.sh` | 116 of 116 | 116 of 116 |
-| `qa/desktop.sh` | 77 of 77 | 77 of 77 |
+| `qa/desktop.sh` | 78 of 78 | 78 of 78 |
 | `qa/screens.sh` | 20 of 20 | 20 of 20 |
 | `qa/vm.sh`, a virtual computer | 43 of 43 | not run |
 
@@ -76,7 +76,8 @@ Linux, by the `Linux` workflow (clippy: 0 warnings; the tests pass):
   run 27 MB, idle CPU 0.00 %.
 - What the runs found on the way, all fixed: a setup run by a service took the dock down with it; on
   Plasma 6.6 the Meta key and Meta with a number stayed Plasma's; at 150 % the pointer did not
-  reach the strip that brings the dock; joining an open Wi-Fi network asked for a password.
+  reach the strip that brings the dock; a dock on its way down did not come back for a pointer at the
+  edge; joining an open Wi-Fi network asked for a password.
 - Not run: Plasma 6.4 and 6.5. They have no live glass (KWin's pictures leave the dock out from
   6.6.1 on), so there the dock's glass is the wallpaper version, which only `qa/qa.sh` shows.
 - Not covered, because no test machine has it: a real graphics card and HDR, a 175 Hz ultrawide, a
