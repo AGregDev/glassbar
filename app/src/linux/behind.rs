@@ -81,13 +81,13 @@ fn number() -> u64 {
     NUMBER.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Whether KWin can leave our own windows out of its pictures (Plasma 6.7).
+/// Whether KWin can leave our own windows out of its pictures (Plasma 6.6.1).
 fn available() -> bool {
     static YES: OnceLock<bool> = OnceLock::new();
     *YES.get_or_init(|| {
         let v = shot::version();
         if v < 5 {
-            crate::log(&format!("KWin's screenshot interface is version {v}: live glass needs 5 (Plasma 6.7)"));
+            crate::log(&format!("KWin's screenshot interface is version {v}: live glass needs 5 (Plasma 6.6.1)"));
         }
         v >= 5
     })

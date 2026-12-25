@@ -163,7 +163,7 @@ Each release also has `Glassbar-<version>-with-Sofa-<version>-linux.tar.gz` with
 
 ### What differs on Linux
 
-- The live picture behind the glass needs Plasma 6.7. Before that the dock's glass is made from
+- The live picture behind the glass needs Plasma 6.6.1. Before that the dock's glass is made from
   the wallpaper, and the panels have KWin's blur.
 - Window previews are pictures, taken again every second, not live video.
 - The dock is in screenshots and recordings. KWin leaves it out only of the pictures Glassbar

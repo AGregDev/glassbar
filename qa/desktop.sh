@@ -225,7 +225,7 @@ glass glass-colour
 # (Of the dock, the glass under the launcher button.)
 G1=$(colour glass-before $((VX - 16)) $((VY + 24)) 32 4); G2=$(colour glass-colour $((VX - 16)) $((VY + 24)) 32 4); BACK=$(colour glass-colour 200 400 48 48)
 if grep -q 'live glass needs' "$LOG"; then
-  skip 'L1 the glass takes on the colour of what is behind it' 'KWin leaves no window out of its pictures before Plasma 6.7'
+  skip 'L1 the glass takes on the colour of what is behind it' 'KWin leaves no window out of its pictures before Plasma 6.6.1'
 else
   c 'L1 the glass takes on the colour of what is behind it' '[ $UP = yes ] && [ -n "$G1" ] && [ "$G1" != "$G2" ] && [ "$G2" != "$BACK" ]' "before $G1, over the window $G2, the window $BACK"
 fi

@@ -1,6 +1,6 @@
 //! Pictures of a part of the screen, or of one window, from KWin (`org.kde.KWin.ScreenShot2`):
 //! what the live glass and the window previews are made of. KWin leaves Glassbar's own windows
-//! out from Plasma 6.7 on; before that a dock would see itself, so there the glass is made from
+//! out from Plasma 6.6.1 on; before that a dock would see itself, so there the glass is made from
 //! the wallpaper.
 
 use super::bus;

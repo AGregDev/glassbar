@@ -59,7 +59,7 @@ own. What is different:
   crashing.
 - **Installed by one file, for one person.** The AppImage asks nothing and needs no root. It
   installs itself, starts at sign-in, and reads the settings file of the Windows version.
-- **The live glass needs Plasma 6.7**, the first that can leave the dock out of the picture it
+- **The live glass needs Plasma 6.6.1**, the first that can leave the dock out of the picture it
   takes. Before it, the dock's glass is made from the wallpaper and the panels have KWin's blur.
 - **Left out, because Plasma has no way to do it:** hiding the dock from screenshots, previews as
   live video, opening Plasma's list of past notifications. Run as administrator and the quick

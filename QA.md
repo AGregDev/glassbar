@@ -39,7 +39,7 @@ A release passes all of these:
      saved shortcuts as they were (U);
    - `qa/screens.sh`: the same installed program on two screens, one at 150 %, and one that goes
      and comes back (Z);
-   - all three on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6, which has no live glass);
+   - all three on Arch (the newest Plasma) and on Ubuntu 26.04 (Plasma 6.6);
    - `qa/vm.sh`: a virtual computer with Arch, from the sign-in on: the setup run by a service, as
      a first start would (I), a keyboard and a pointer of its own (K, E), a restart from the power
      menu (P), Wi-Fi (N), a controller, also while Sofa runs (C), the only screen switched off and
@@ -70,13 +70,15 @@ Linux, by the `Linux` workflow (clippy: 0 warnings; the tests pass):
 | `qa/qa.sh` | 116 of 116 | 116 of 116 |
 | `qa/desktop.sh` | 77 of 77 | 77 of 77 |
 | `qa/screens.sh` | 20 of 20 | 20 of 20 |
-| `qa/vm.sh`, a virtual computer | @VM@ | |
+| `qa/vm.sh`, a virtual computer | 43 of 43 | not run |
 
 - Hidden, the installed dock took no processor time in 10 s and 20 MB of private memory; the QA
   run 27 MB, idle CPU 0.00 %.
 - What the runs found on the way, all fixed: a setup run by a service took the dock down with it; on
   Plasma 6.6 the Meta key and Meta with a number stayed Plasma's; at 150 % the pointer did not
   reach the strip that brings the dock; joining an open Wi-Fi network asked for a password.
+- Not run: Plasma 6.4 and 6.5. They have no live glass (KWin's pictures leave the dock out from
+  6.6.1 on), so there the dock's glass is the wallpaper version, which only `qa/qa.sh` shows.
 - Not covered, because no test machine has it: a real graphics card and HDR, a 175 Hz ultrawide, a
   real controller and Bluetooth (a made-up DualSense was used), a real monitor's brightness, and a
   real sleep (the virtual computer only says that it sleeps).
