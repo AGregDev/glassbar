@@ -244,10 +244,12 @@ pub fn remember_front(app: &mut App) {
     app.launcher.before = 0;
 }
 
-/// Shows the launcher at its place; KWin gives it the keyboard.
+/// Shows the launcher at its place; KWin gives it the keyboard. It goes in the layer below the
+/// pop-ups': in one layer KWin puts the window with the keyboard on top, over the launcher's own
+/// menus. (A full-screen window loses its place above that layer with the keyboard.)
 pub fn show_launcher(l: &Launcher) {
     LAUNCHER_UP.set(true);
-    wl::place(l.hwnd, Place { x: l.x, y: l.y, w: l.w, h: l.h, keyboard: true, blur: crate::view::PANEL_R * l.scale, scope: "dock", ..Default::default() });
+    wl::place(l.hwnd, Place { x: l.x, y: l.y, w: l.w, h: l.h, layer: Layer::Top, keyboard: true, blur: crate::view::PANEL_R * l.scale, scope: "dock", ..Default::default() });
 }
 
 pub fn hide_launcher(app: &mut App) {
